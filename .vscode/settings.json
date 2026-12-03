@@ -1,0 +1,6 @@
+{
+  "cmake": {
+    "configureCommand": "cmake -S . -B build-cmake",
+    "buildCommand": "cmake --build build-cmake"
+  }
+}
