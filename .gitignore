@@ -29,3 +29,6 @@ compile_commands.json
 *.exe
 *.pdb
 *.dSYM/
+
+# Local Make wrapper
+/Makefile

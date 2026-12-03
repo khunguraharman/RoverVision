@@ -6,11 +6,13 @@
 namespace {
 
 constexpr char usage[] =
-    "Usage: rovervision-preview --list\n"
+    "Usage: rovervision-preview [--stream]\n"
+    "       rovervision-preview --list\n"
     "       rovervision-preview --help\n"
     "       rovervision-preview /dev/videoN [WIDTHxHEIGHT [FORMAT]]\n"
     "       rovervision-preview --stream /dev/videoN [WIDTHxHEIGHT [FORMAT]]\n"
-    "Lists capture devices, opens a local preview, or streams video over WebRTC.\n";
+    "       rovervision-preview --preview /dev/videoN [WIDTHxHEIGHT [FORMAT]]\n"
+    "Streams the first detected video input over WebRTC by default.\n";
 
 }  // namespace
 
@@ -21,12 +23,16 @@ int main(int argc, char* argv[])
         std::fputs(usage, stdout);
         return 0;
     }
-    if (argc == 1 || (argc == 2 && first == "--list")) {
+    if (argc == 2 && first == "--list") {
         return rovervision::listDevices();
     }
 
-    const bool streaming = first == "--stream";
-    const int deviceIndex = streaming ? 2 : 1;
+    if (argc == 1 || (argc == 2 && first == "--stream")) {
+        return rovervision::broadcast(nullptr, nullptr, nullptr);
+    }
+
+    const bool localPreview = first == "--preview";
+    const int deviceIndex = localPreview || first == "--stream" ? 2 : 1;
     const int remaining = argc - deviceIndex;
     if (remaining < 1 || remaining > 3 ||
         std::string_view(argv[deviceIndex]).substr(0, 5) != "/dev/") {
@@ -37,6 +43,6 @@ int main(int argc, char* argv[])
     const char* device = argv[deviceIndex];
     const char* size = remaining >= 2 ? argv[deviceIndex + 1] : nullptr;
     const char* format = remaining == 3 ? argv[deviceIndex + 2] : nullptr;
-    return streaming ? rovervision::broadcast(device, size, format)
-                     : rovervision::preview(device, size, format);
+    return localPreview ? rovervision::preview(device, size, format)
+                        : rovervision::broadcast(device, size, format);
 }

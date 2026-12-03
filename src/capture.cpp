@@ -3,6 +3,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <memory>
+#include <string>
 
 #include <fcntl.h>
 #include <linux/videodev2.h>
@@ -58,9 +59,8 @@ const AVInputFormat* findVideoInput()
     return input;
 }
 
-}  // namespace
-
-int listDevices()
+template <typename Visitor>
+int visitCaptureDevices(Visitor visit, bool& found)
 {
     const AVInputFormat* input = findVideoInput();
     if (!input) {
@@ -72,22 +72,19 @@ int listDevices()
     if (count < 0) {
         return reportError("Could not list video devices", count);
     }
-    bool found = false;
+    const auto freeDevices = [](AVDeviceInfoList* list) { avdevice_free_list_devices(&list); };
+    const std::unique_ptr<AVDeviceInfoList, decltype(freeDevices)> deviceList(devices, freeDevices);
     for (int index = 0; index < count; ++index) {
         const AVDeviceInfo& device = *devices->devices[index];
         if (probeVideoCapture(device.device_name) > 0) {
-            std::printf("%s  %s\n", device.device_name, device.device_description);
             found = true;
+            if (visit(device)) {
+                break;
+            }
         }
-    }
-    avdevice_free_list_devices(&devices);
-    if (!found) {
-        std::puts("No accessible video capture devices found.");
     }
     return 0;
 }
-
-namespace {
 
 using CaptureSink = int (*)(AVFormatContext&, int, AVCodecContext&);
 
@@ -166,6 +163,19 @@ int runCapture(const char* device, const char* size, const char* format, Capture
 
 }  // namespace
 
+int listDevices()
+{
+    bool found = false;
+    const int status = visitCaptureDevices([](const AVDeviceInfo& device) {
+        std::printf("%s  %s\n", device.device_name, device.device_description);
+        return false;
+    }, found);
+    if (status == 0 && !found) {
+        std::puts("No accessible video capture devices found.");
+    }
+    return status;
+}
+
 int preview(const char* device, const char* size, const char* format)
 {
     return runCapture(device, size, format, showPreview);
@@ -173,7 +183,27 @@ int preview(const char* device, const char* size, const char* format)
 
 int broadcast(const char* device, const char* size, const char* format)
 {
-    return runCapture(device, size ? size : "640x480", format, streamVideo);
+    const char* captureSize = size ? size : "640x480";
+    if (device) {
+        return runCapture(device, captureSize, format, streamVideo);
+    }
+
+    std::string firstDevice;
+    bool found = false;
+    const int status = visitCaptureDevices([&firstDevice](const AVDeviceInfo& input) {
+        firstDevice = input.device_name;
+        return true;
+    }, found);
+    if (status != 0) {
+        return status;
+    }
+    if (!found) {
+        std::fputs("No accessible video capture devices found. Connect a capture device and try again.\n",
+                   stderr);
+        return 1;
+    }
+
+    return runCapture(firstDevice.c_str(), captureSize, format, streamVideo);
 }
 
 }  // namespace rovervision

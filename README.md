@@ -22,25 +22,23 @@ To configure and build directly with CMake, run `cmake -S . -B build` followed b
 Select the capture device from the list and substitute its actual path.
 
 ```sh
-./build/rovervision-preview /dev/video2
+./build/rovervision-preview --preview /dev/video2
 ```
 
 If you need to specify a resolution or input format supported by the capture device:
 
 ```sh
-./build/rovervision-preview /dev/video2 1280x720 mjpeg
+./build/rovervision-preview --preview /dev/video2 1280x720 mjpeg
 ```
 
 Press `q` or close the preview window to quit. RoverVision prints the negotiated resolution and any frame rate reported by the device. Actual motion cadence depends on both the HDMI output and the capture device.
 
 ## Stream to another device on the LAN
 
-Start the sender on the computer or Pi connected to the webcam.
+Start the sender on the computer or Pi connected to the camera. With no arguments, RoverVision selects the first accessible video capture input detected by FFmpeg and starts the WebRTC sender.
 
 ```sh
-./build/rovervision-preview --list
-./build/rovervision-preview --stream /dev/video0
-hostname -I
+./build/rovervision-preview
 ```
 
 Run `hostname -I` in another terminal to find the sender's LAN IP.
@@ -48,7 +46,7 @@ On the receiving computer, start RoverClientApp from its separate repository
 with `python3 client.py <sender-ip>`, then open `http://127.0.0.1:8090` on that
 computer and select **Connect**.
 The sender requests 640×480 at 30 fps by default. For a different camera mode,
-append the resolution and optional input format.
+specify a device, resolution, and optional input format. Use `--list` to see device paths.
 
 ```sh
 ./build/rovervision-preview --stream /dev/video0 1280x720 mjpeg
