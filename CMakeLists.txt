@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(RoverVision LANGUAGES C CXX)
+project(RoverVision VERSION 0.1.0 LANGUAGES C CXX)
 
 include(ExternalProject)
 find_package(Threads REQUIRED)
@@ -73,3 +73,17 @@ set_target_properties(rovervision-preview PROPERTIES CXX_EXTENSIONS OFF)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(rovervision-preview PRIVATE -Wall -Wextra -Wpedantic)
 endif()
+
+install(TARGETS rovervision-preview RUNTIME DESTINATION bin COMPONENT preview)
+
+set(CPACK_PACKAGE_NAME "rovervision-preview")
+set(CPACK_PACKAGE_CONTACT "RoverVision maintainers")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Linux video capture, X11 preview, and WebRTC streaming")
+set(CPACK_GENERATOR "DEB")
+set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
+# Package only RoverVision's executable and derive runtime dependencies from it.
+set(CPACK_INSTALL_CMAKE_PROJECTS "${CMAKE_BINARY_DIR};RoverVision;preview;/")
+set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
+set(CPACK_DEBIAN_PACKAGE_SECTION "video")
+set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+include(CPack)

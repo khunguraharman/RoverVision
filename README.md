@@ -6,7 +6,51 @@ RoverVision uses the FFmpeg libraries built from `third_party/ffmpeg` to find an
 
 Connect the camera's mini-HDMI output to a Linux-compatible HDMI capture device, then connect the capture device to the computer. Turn on Live View on the camera. RoverVision lists the capture device by its hardware name, which may be different from the camera model. A direct Nikon USB connection uses PTP and does not expose a standard Linux V4L2 video input.
 
-## Run the preview
+## Install on Raspberry Pi OS
+
+Copy the `.deb` for your Pi's architecture and OS release to the Pi. Check
+`dpkg --print-architecture` and `grep VERSION_CODENAME /etc/os-release` if
+you are unsure which package to use.
+
+From the directory containing the package, refresh APT and install the file
+using its actual filename. For example, on arm64 Trixie:
+
+```sh
+sudo apt update
+sudo apt install ./rovervision-preview_0.1.0_trixie_arm64.deb
+```
+
+APT installs the required runtime libraries from your
+configured repositories. CMake and the source tree are only needed on the
+build machine.
+
+```sh
+rovervision-preview --list
+rovervision-preview --stream /dev/video0
+```
+
+Replace `/dev/video0` with the device path shown by `--list`. On Raspberry Pi
+OS Lite, use the headless stream and view it on another device as described
+below. For a preview window on the Pi, start the command from a desktop
+session with X11 support.
+
+## Generate an arm64 Trixie package
+
+Run the script in a separate arm64 Debian or Raspberry Pi OS Trixie build
+environment. Install the build dependencies there and run the script from
+the repository.
+
+```sh
+sudo apt install build-essential cmake dpkg-dev file git libx11-dev libssl-dev libvpx-dev libmicrohttpd-dev
+git submodule update --init --recursive third_party/ffmpeg third_party/libdatachannel
+./scripts/build-pi-deb.sh trixie
+```
+
+The script writes the release-specific `.deb` to `build-pi-packages/`. Copy
+the file to the Pi and install it using APT as shown above. Set `JOBS` to
+adjust build parallelism (defaults to four).
+
+## Run the preview from a source build
 
 On Ubuntu or Raspberry Pi OS, install the build dependencies and initialize the FFmpeg and libdatachannel submodules. CMake builds both libraries from source.
 
@@ -35,10 +79,14 @@ Press `q` or close the preview window to quit. RoverVision prints the negotiated
 
 ## Stream to another device on the LAN
 
-Start the sender on the computer or Pi connected to the camera. With no arguments, RoverVision selects the first accessible video capture input detected by FFmpeg and starts the WebRTC sender.
+Start the sender on the computer or Pi connected to the camera. Use
+`rovervision-preview` for the installed package, or
+`./build/rovervision-preview` from a source build. With no arguments,
+RoverVision selects the first accessible video capture input detected by FFmpeg
+and starts the WebRTC sender.
 
 ```sh
-./build/rovervision-preview
+rovervision-preview
 ```
 
 Run `hostname -I` in another terminal to find the sender's LAN IP.
@@ -49,7 +97,7 @@ The sender requests 640×480 at 30 fps by default. For a different camera mode,
 specify a device, resolution, and optional input format. Use `--list` to see device paths.
 
 ```sh
-./build/rovervision-preview --stream /dev/video0 1280x720 mjpeg
+rovervision-preview --stream /dev/video0 1280x720 mjpeg
 ```
 
 The sender can run headless. It accepts unauthenticated signaling on TCP 8080 and

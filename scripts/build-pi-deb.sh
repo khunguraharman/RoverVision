@@ -2,14 +2,14 @@
 set -euo pipefail
 
 usage() {
-    printf 'Usage: %s {bookworm|trixie}\n' "${0##*/}"
+    printf 'Usage: %s trixie\n' "${0##*/}"
 }
 
 if [[ ${1:-} == --help && $# -eq 1 ]]; then
     usage
     exit 0
 fi
-if [[ $# -ne 1 || ( $1 != bookworm && $1 != trixie ) ]]; then
+if [[ $# -ne 1 || $1 != trixie ]]; then
     usage >&2
     exit 2
 fi
@@ -30,7 +30,7 @@ if [[ ${VERSION_CODENAME:-} != "$release" ]]; then
     exit 1
 fi
 
-for tool in cmake cpack dpkg-shlibdeps; do
+for tool in cmake cpack dpkg-shlibdeps file; do
     if ! command -v "$tool" >/dev/null; then
         printf 'Missing %s. Install the build dependencies listed in README.md.\n' "$tool" >&2
         exit 1
