@@ -82,6 +82,7 @@ AudioCapture::AudioCapture(const char* device)
     if (status != OPUS_OK) {
         throw std::runtime_error(std::string("Could not initialize Opus encoder: ") + opus_strerror(status));
     }
+    checkAlsa(snd_pcm_start(capture_.get()), std::string("Could not start ALSA input ") + device);
 }
 
 void AudioCapture::sendAvailable(const std::shared_ptr<rtc::Track>& track,
@@ -98,6 +99,9 @@ void AudioCapture::sendAvailable(const std::shared_ptr<rtc::Track>& track,
         if (count < 0) {
             checkAlsa(snd_pcm_recover(capture_.get(), static_cast<int>(count), 1),
                       "Could not recover ALSA capture");
+            if (snd_pcm_state(capture_.get()) == SND_PCM_STATE_PREPARED) {
+                checkAlsa(snd_pcm_start(capture_.get()), "Could not restart ALSA capture");
+            }
             buffered_ = 0;
             haveTimestamp_ = false;
             return;

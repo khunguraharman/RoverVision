@@ -36,9 +36,23 @@ session with X11 support.
 
 ## Generate an arm64 Trixie package
 
-Run the script in a separate arm64 Debian or Raspberry Pi OS Trixie build
-environment. Install the build dependencies there and run the script from
-the repository.
+On x86-64 Ubuntu, install Docker and QEMU user-mode emulation. The script
+builds inside an arm64 Debian Trixie container and installs the build
+dependencies there.
+
+```sh
+sudo apt update
+sudo apt install docker.io qemu-user-binfmt
+git submodule update --init --recursive third_party/ffmpeg third_party/libdatachannel third_party/opus
+./scripts/build-pi-deb.sh trixie
+```
+
+If your user cannot access the Docker daemon, run the last command with
+`sudo`. If Docker reports an `exec format error`, check that ARM64 emulation
+is registered and enabled with `cat /proc/sys/fs/binfmt_misc/qemu-aarch64`.
+
+On an arm64 Debian or Raspberry Pi OS Trixie machine, the script builds
+directly. Install these dependencies on that machine first.
 
 ```sh
 sudo apt install build-essential cmake dpkg-dev file git libx11-dev libssl-dev libvpx-dev libmicrohttpd-dev libasound2-dev
