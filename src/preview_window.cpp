@@ -118,7 +118,8 @@ int showPreview(AVFormatContext& capture, int streamIndex, AVCodecContext& decod
         if (result < 0) {
             return reportError("Could not read capture frame", result);
         }
-        if (packet->stream_index != streamIndex) {
+        // V4L2 can return an empty packet after discarding a damaged frame.
+        if (packet->stream_index != streamIndex || packet->size == 0) {
             av_packet_unref(packet.get());
             continue;
         }
