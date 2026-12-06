@@ -37,6 +37,18 @@ ExternalProject_Add(vendored_ffmpeg
 )
 
 find_package(X11 REQUIRED)
+find_package(ALSA REQUIRED)
+if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/opus/CMakeLists.txt")
+    message(FATAL_ERROR "Initialize vendored Opus with git submodule update --init third_party/opus")
+endif()
+
+function(add_vendored_opus)
+    # Keep the static library setting local to Opus.
+    set(BUILD_SHARED_LIBS OFF)
+    set(OPUS_BUILD_SHARED_LIBRARY OFF)
+    add_subdirectory(third_party/opus EXCLUDE_FROM_ALL)
+endfunction()
+add_vendored_opus()
 
 find_path(VPX_INCLUDE_DIR vpx/vpx_encoder.h)
 find_library(VPX_LIBRARY vpx)
@@ -55,6 +67,7 @@ set(NO_WEBSOCKET ON)
 add_subdirectory(third_party/libdatachannel EXCLUDE_FROM_ALL)
 
 add_executable(rovervision-preview
+    src/audio_capture.cpp
     src/live_preview.cpp
     src/capture.cpp
     src/preview_window.cpp
@@ -66,7 +79,7 @@ add_dependencies(rovervision-preview vendored_ffmpeg)
 target_include_directories(rovervision-preview SYSTEM PRIVATE "${FFMPEG_BUILD}" "${FFMPEG_SOURCE}" "${VPX_INCLUDE_DIR}" "${MICROHTTPD_INCLUDE_DIR}")
 target_link_libraries(rovervision-preview PRIVATE
     ${FFMPEG_LIBRARIES} LibDataChannel::LibDataChannelStatic
-    ${VPX_LIBRARY} ${MICROHTTPD_LIBRARY} X11::X11 Threads::Threads ${CMAKE_DL_LIBS} m)
+    ${VPX_LIBRARY} ${MICROHTTPD_LIBRARY} Opus::opus ALSA::ALSA X11::X11 Threads::Threads ${CMAKE_DL_LIBS} m)
 target_compile_features(rovervision-preview PRIVATE cxx_std_17)
 set_target_properties(rovervision-preview PROPERTIES CXX_EXTENSIONS OFF)
 
@@ -75,6 +88,8 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 install(TARGETS rovervision-preview RUNTIME DESTINATION bin COMPONENT preview)
+install(FILES third_party/opus/COPYING DESTINATION share/doc/rovervision-preview
+        RENAME opus-copyright COMPONENT preview)
 
 set(CPACK_PACKAGE_NAME "rovervision-preview")
 set(CPACK_PACKAGE_CONTACT "RoverVision maintainers")

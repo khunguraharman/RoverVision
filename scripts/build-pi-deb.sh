@@ -38,9 +38,10 @@ for tool in cmake cpack dpkg-shlibdeps file; do
 done
 
 if [[ ! -f "$repo/third_party/ffmpeg/configure" ||
-      ! -f "$repo/third_party/libdatachannel/deps/libjuice/CMakeLists.txt" ]]; then
+      ! -f "$repo/third_party/libdatachannel/deps/libjuice/CMakeLists.txt" ||
+      ! -f "$repo/third_party/opus/CMakeLists.txt" ]]; then
     printf 'Initialize the build dependencies from the repository root:\n' >&2
-    printf '  git submodule update --init --recursive third_party/ffmpeg third_party/libdatachannel\n' >&2
+    printf '  git submodule update --init --recursive third_party/ffmpeg third_party/libdatachannel third_party/opus\n' >&2
     exit 1
 fi
 
