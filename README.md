@@ -36,13 +36,27 @@ session with X11 support.
 
 ## Generate an arm64 Trixie package
 
-Run the script in a separate arm64 Debian or Raspberry Pi OS Trixie build
-environment. Install the build dependencies there and run the script from
-the repository.
+On x86-64 Ubuntu, install Docker and QEMU user-mode emulation. The script
+builds inside an arm64 Debian Trixie container and installs the build
+dependencies there.
 
 ```sh
-sudo apt install build-essential cmake dpkg-dev file git libx11-dev libssl-dev libvpx-dev libmicrohttpd-dev
-git submodule update --init --recursive third_party/ffmpeg third_party/libdatachannel
+sudo apt update
+sudo apt install docker.io qemu-user-binfmt
+git submodule update --init --recursive third_party/ffmpeg third_party/libdatachannel third_party/opus
+./scripts/build-pi-deb.sh trixie
+```
+
+If your user cannot access the Docker daemon, run the last command with
+`sudo`. If Docker reports an `exec format error`, check that ARM64 emulation
+is registered and enabled with `cat /proc/sys/fs/binfmt_misc/qemu-aarch64`.
+
+On an arm64 Debian or Raspberry Pi OS Trixie machine, the script builds
+directly. Install these dependencies on that machine first.
+
+```sh
+sudo apt install build-essential cmake dpkg-dev file git libx11-dev libssl-dev libvpx-dev libmicrohttpd-dev libasound2-dev
+git submodule update --init --recursive third_party/ffmpeg third_party/libdatachannel third_party/opus
 ./scripts/build-pi-deb.sh trixie
 ```
 
@@ -52,11 +66,11 @@ adjust build parallelism (defaults to four).
 
 ## Run the preview from a source build
 
-On Ubuntu or Raspberry Pi OS, install the build dependencies and initialize the FFmpeg and libdatachannel submodules. CMake builds both libraries from source.
+On Ubuntu or Raspberry Pi OS, install the build dependencies and initialize the FFmpeg, libdatachannel, and Opus submodules. CMake builds these libraries from source.
 
 ```sh
-sudo apt install build-essential cmake libx11-dev libssl-dev libvpx-dev libmicrohttpd-dev
-git submodule update --init --recursive third_party/ffmpeg third_party/libdatachannel
+sudo apt install build-essential cmake libx11-dev libssl-dev libvpx-dev libmicrohttpd-dev libasound2-dev
+git submodule update --init --recursive third_party/ffmpeg third_party/libdatachannel third_party/opus
 make
 ./build/rovervision-preview --list
 ```
@@ -100,12 +114,27 @@ specify a device, resolution, and optional input format. Use `--list` to see dev
 rovervision-preview --stream /dev/video0 1280x720 mjpeg
 ```
 
+RoverVision automatically uses the ALSA capture input when there is exactly one
+on the same USB device as the selected video input. For the Nikon D5500, this
+carries the camera microphone when the camera sends live audio over HDMI and
+the HDMI capture device exposes that audio to Linux. To select the HDMI capture
+input explicitly, find its card and device numbers with `arecord -l` (from
+`alsa-utils`) and substitute those numbers in the example below.
+
+```sh
+rovervision-preview --stream /dev/video0 1280x720 mjpeg --audio plughw:2,0
+```
+
+RoverVision logs the ALSA input it opens. Use the player controls in
+RoverClientApp to start playback or adjust the volume if needed.
+
 The sender can run headless. It accepts unauthenticated signaling on TCP 8080 and
-sends VP8 video over WebRTC on UDP ports 50000–50100. Use a trusted LAN and, if a
+sends VP8 video and, when available, Opus audio over WebRTC on UDP ports 50000–50100. Use a trusted LAN and, if a
 host firewall is active, allow these ports from the LAN. A new connection
 replaces the previous viewer. Press Ctrl+C to stop broadcasting.
 
 A custom receiver can send a complete SDP offer with one receive-only VP8 video
-track to `POST /offer` using `Content-Type: application/sdp`. Gather ICE candidates
+track and an optional receive-only Opus audio track to `POST /offer` using
+`Content-Type: application/sdp`. Gather ICE candidates
 before submitting the offer. The response is the SDP answer with the sender's
 LAN candidates. RoverClientApp demonstrates this exchange.

@@ -12,9 +12,10 @@ class WebRtcServer {
 public:
     static constexpr unsigned short httpPort = 8080;
 
-    WebRtcServer();
+    explicit WebRtcServer(bool audioEnabled);
     ~WebRtcServer();
     std::shared_ptr<rtc::Track> openTrack() const;
+    std::shared_ptr<rtc::Track> openAudioTrack() const;
 
 private:
     class Impl;

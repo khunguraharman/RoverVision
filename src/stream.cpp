@@ -21,6 +21,7 @@ extern "C" {
 #include <rtc/track.hpp>
 #include <rtc/global.hpp>
 
+#include "audio_capture.hpp"
 #include "ffmpeg_error.hpp"
 #include "webrtc_server.hpp"
 
@@ -36,8 +37,9 @@ void stopStreaming(int)
 
 class Vp8Encoder {
 public:
-    Vp8Encoder(int width, int height)
-        : image_(vpx_img_alloc(nullptr, VPX_IMG_FMT_I420, width & ~1, height & ~1, 32), vpx_img_free)
+    Vp8Encoder(int width, int height, std::chrono::steady_clock::time_point start)
+        : image_(vpx_img_alloc(nullptr, VPX_IMG_FMT_I420, width & ~1, height & ~1, 32), vpx_img_free),
+          start_(start)
     {
         if (!image_) {
             throw std::runtime_error("Could not allocate VP8 input image");
@@ -111,13 +113,14 @@ private:
     std::unique_ptr<vpx_image_t, decltype(&vpx_img_free)> image_;
     std::unique_ptr<SwsContext, void (*)(SwsContext*)> scaler_{
         nullptr, [](SwsContext* context) { sws_free_context(&context); }};
-    std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();
+    std::chrono::steady_clock::time_point start_;
     std::weak_ptr<rtc::Track> lastTrack_;
 };
 
 }  // namespace
 
-int streamVideo(AVFormatContext& capture, int streamIndex, AVCodecContext& decoder)
+int streamVideo(AVFormatContext& capture, int streamIndex, AVCodecContext& decoder,
+                const char* videoDevice, const char* audioDevice)
 {
     try {
         rtc::InitLogger(rtc::LogLevel::Warning);
@@ -131,11 +134,31 @@ int streamVideo(AVFormatContext& capture, int streamIndex, AVCodecContext& decod
             return reportError("Could not allocate streaming buffers", AVERROR(ENOMEM));
         }
 
-        Vp8Encoder encoder(decoder.width, decoder.height);
-        WebRtcServer server;
+        const auto start = std::chrono::steady_clock::now();
+        Vp8Encoder encoder(decoder.width, decoder.height, start);
+        const std::string input = audioDevice ? audioDevice : findUsbCaptureAudio(videoDevice);
+        std::unique_ptr<AudioCapture> audio;
+        if (!input.empty()) {
+            try {
+                audio = std::make_unique<AudioCapture>(input.c_str());
+                std::fprintf(stderr, "Streaming audio from ALSA input %s.\n", input.c_str());
+            } catch (const std::exception& error) {
+                if (audioDevice) {
+                    throw;
+                }
+                std::fprintf(stderr, "%s. Streaming video only.\n", error.what());
+            }
+        } else {
+            std::fputs("No matching USB audio input found. Use --audio ALSA_PCM to select one.\n",
+                       stderr);
+        }
+        WebRtcServer server(static_cast<bool>(audio));
         std::fprintf(stderr, "WebRTC signaling is on TCP port %hu. Connect using RoverClientApp. Ctrl+C to stop.\n",
                      WebRtcServer::httpPort);
         while (!stopping) {
+            if (audio) {
+                audio->sendAvailable(server.openAudioTrack(), start);
+            }
             int result = av_read_frame(&capture, packet.get());
             if (result == AVERROR(EAGAIN)) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -167,7 +190,7 @@ int streamVideo(AVFormatContext& capture, int streamIndex, AVCodecContext& decod
         }
         return 0;
     } catch (const std::exception& error) {
-        std::fprintf(stderr, "Could not stream video: %s\n", error.what());
+        std::fprintf(stderr, "Could not stream: %s\n", error.what());
         return 1;
     }
 }

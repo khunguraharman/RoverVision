@@ -86,9 +86,8 @@ int visitCaptureDevices(Visitor visit, bool& found)
     return 0;
 }
 
-using CaptureSink = int (*)(AVFormatContext&, int, AVCodecContext&);
-
-int runCapture(const char* device, const char* size, const char* format, CaptureSink sink)
+template <typename Sink>
+int runCapture(const char* device, const char* size, const char* format, Sink sink)
 {
     const AVInputFormat* input = findVideoInput();
     if (!input) {
@@ -181,11 +180,17 @@ int preview(const char* device, const char* size, const char* format)
     return runCapture(device, size, format, showPreview);
 }
 
-int broadcast(const char* device, const char* size, const char* format)
+int broadcast(const char* device, const char* size, const char* format, const char* audioDevice)
 {
     const char* captureSize = size ? size : "640x480";
+    const auto stream = [&](const char* videoDevice) {
+        return runCapture(videoDevice, captureSize, format,
+                          [&](AVFormatContext& capture, int index, AVCodecContext& decoder) {
+            return streamVideo(capture, index, decoder, videoDevice, audioDevice);
+        });
+    };
     if (device) {
-        return runCapture(device, captureSize, format, streamVideo);
+        return stream(device);
     }
 
     std::string firstDevice;
@@ -203,7 +208,7 @@ int broadcast(const char* device, const char* size, const char* format)
         return 1;
     }
 
-    return runCapture(firstDevice.c_str(), captureSize, format, streamVideo);
+    return stream(firstDevice.c_str());
 }
 
 }  // namespace rovervision

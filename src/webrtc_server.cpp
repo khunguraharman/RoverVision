@@ -10,6 +10,8 @@
 #include <thread>
 #include <utility>
 
+#include <strings.h>
+
 #include <microhttpd.h>
 #include <rtc/rtc.hpp>
 
@@ -41,14 +43,27 @@ struct OfferUpload {
 struct Viewer {
     std::shared_ptr<rtc::PeerConnection> peer;
     std::shared_ptr<rtc::Track> track;
+    std::shared_ptr<rtc::Track> audioTrack;
 };
+
+int findPayload(const rtc::Description::Media& media, const char* codec, int clockRate)
+{
+    for (const int type : media.payloadTypes()) {
+        const auto* mapping = media.rtpMap(type);
+        if (mapping && strcasecmp(mapping->format.c_str(), codec) == 0 && mapping->clockRate == clockRate &&
+            type >= 96 && type <= 127) {
+            return type;
+        }
+    }
+    return -1;
+}
 
 }  // namespace
 
 class WebRtcServer::Impl {
 public:
-    Impl()
-        : daemon_(MHD_start_daemon(MHD_USE_INTERNAL_POLLING_THREAD, httpPort, nullptr, nullptr,
+    explicit Impl(bool audioEnabled)
+        : audioEnabled_(audioEnabled), daemon_(MHD_start_daemon(MHD_USE_INTERNAL_POLLING_THREAD, httpPort, nullptr, nullptr,
                                     handle, this, MHD_OPTION_CONNECTION_LIMIT, 16u,
                                     MHD_OPTION_CONNECTION_TIMEOUT, 10u,
                                     MHD_OPTION_NOTIFY_COMPLETED, complete, nullptr, MHD_OPTION_END),
@@ -59,10 +74,11 @@ public:
         }
     }
 
-    std::shared_ptr<rtc::Track> openTrack() const
+    std::shared_ptr<rtc::Track> openTrack(bool audio) const
     {
         std::lock_guard<std::mutex> lock(viewerMutex_);
-        return viewer_.track && viewer_.track->isOpen() ? viewer_.track : nullptr;
+        const auto& track = audio ? viewer_.audioTrack : viewer_.track;
+        return track && track->isOpen() ? track : nullptr;
     }
 
 private:
@@ -119,24 +135,24 @@ private:
     std::string answer(const std::string& offerSdp)
     {
         const rtc::Description offer(offerSdp, rtc::Description::Type::Offer);
-        if (offer.mediaCount() != 1) {
-            throw std::runtime_error("Expected one receive-only video track");
-        }
-        const auto entry = offer.media(0);
-        const auto* media = std::get_if<const rtc::Description::Media*>(&entry);
-        if (!media || (*media)->type() != "video" || (*media)->isRemoved() ||
-            (*media)->direction() != rtc::Description::Direction::RecvOnly) {
-            throw std::runtime_error("Expected a receive-only video track");
-        }
-        int payloadType = -1;
-        for (const int type : (*media)->payloadTypes()) {
-            const auto* mapping = (*media)->rtpMap(type);
-            if (mapping && mapping->format == "VP8" && mapping->clockRate == 90000 &&
-                type >= 96 && type <= 127) {
-                payloadType = type;
-                break;
+        const rtc::Description::Media* videoOffer = nullptr;
+        const rtc::Description::Media* audioOffer = nullptr;
+        for (int index = 0; index < offer.mediaCount(); ++index) {
+            const auto entry = offer.media(index);
+            const auto* media = std::get_if<const rtc::Description::Media*>(&entry);
+            if (!media || (*media)->isRemoved() ||
+                (*media)->direction() != rtc::Description::Direction::RecvOnly) {
+                throw std::runtime_error("Expected receive-only media tracks");
+            }
+            if ((*media)->type() == "video" && !videoOffer) {
+                videoOffer = *media;
+            } else if ((*media)->type() == "audio" && !audioOffer) {
+                audioOffer = *media;
+            } else {
+                throw std::runtime_error("Expected one video track and up to one audio track");
             }
         }
+        const int payloadType = videoOffer ? findPayload(*videoOffer, "VP8", 90000) : -1;
         if (payloadType < 0) {
             throw std::runtime_error("The viewer did not offer VP8");
         }
@@ -147,7 +163,7 @@ private:
         auto peer = std::make_shared<rtc::PeerConnection>(configuration);
 
         const rtc::SSRC ssrc = std::random_device{}();
-        rtc::Description::Video video((*media)->mid(), rtc::Description::Direction::SendOnly);
+        rtc::Description::Video video(videoOffer->mid(), rtc::Description::Direction::SendOnly);
         video.addVP8Codec(payloadType);
         video.addSSRC(ssrc, "rovervision", "rovervision", "camera");
         auto track = peer->addTrack(video);
@@ -157,6 +173,27 @@ private:
         packetizer->addToChain(std::make_shared<rtc::RtcpSrReporter>(rtp));
         packetizer->addToChain(std::make_shared<rtc::RtcpNackResponder>());
         track->setMediaHandler(packetizer);
+        std::shared_ptr<rtc::Track> audioTrack;
+        std::shared_ptr<rtc::Track> rejectedAudioTrack;
+        const int opusPayload = audioEnabled_ && audioOffer ? findPayload(*audioOffer, "opus", 48000) : -1;
+        if (opusPayload >= 0) {
+            const rtc::SSRC audioSsrc = std::random_device{}();
+            rtc::Description::Audio audio(audioOffer->mid(), rtc::Description::Direction::SendOnly);
+            audio.addOpusCodec(opusPayload);
+            audio.addSSRC(audioSsrc, "rovervision", "rovervision", "microphone");
+            audioTrack = peer->addTrack(audio);
+            auto audioRtp = std::make_shared<rtc::RtpPacketizationConfig>(
+                audioSsrc, "rovervision", opusPayload, 48000);
+            auto audioPacketizer = std::make_shared<rtc::OpusRtpPacketizer>(audioRtp);
+            audioPacketizer->addToChain(std::make_shared<rtc::RtcpSrReporter>(audioRtp));
+            audioTrack->setMediaHandler(audioPacketizer);
+        } else if (audioOffer) {
+            // Keep the rejected section alive through answer generation.
+            auto rejected = audioOffer->reciprocate();
+            rejected.setDirection(rtc::Description::Direction::Inactive);
+            rejected.markRemoved();
+            rejectedAudioTrack = peer->addTrack(std::move(rejected));
+        }
         peer->setRemoteDescription(offer);
 
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
@@ -172,23 +209,29 @@ private:
         }
         {
             std::lock_guard<std::mutex> lock(viewerMutex_);
-            viewer_ = {std::move(peer), std::move(track)};
+            viewer_ = {std::move(peer), std::move(track), std::move(audioTrack)};
         }
         return std::string(*answer);
     }
 
+    bool audioEnabled_;
     mutable std::mutex viewerMutex_;
     Viewer viewer_;
     // Stop HTTP callbacks before destroying the viewer and mutex.
     std::unique_ptr<MHD_Daemon, decltype(&MHD_stop_daemon)> daemon_;
 };
 
-WebRtcServer::WebRtcServer() : impl_(std::make_unique<Impl>()) {}
+WebRtcServer::WebRtcServer(bool audioEnabled) : impl_(std::make_unique<Impl>(audioEnabled)) {}
 WebRtcServer::~WebRtcServer() = default;
 
 std::shared_ptr<rtc::Track> WebRtcServer::openTrack() const
 {
-    return impl_->openTrack();
+    return impl_->openTrack(false);
+}
+
+std::shared_ptr<rtc::Track> WebRtcServer::openAudioTrack() const
+{
+    return impl_->openTrack(true);
 }
 
 }  // namespace rovervision
