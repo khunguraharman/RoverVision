@@ -50,6 +50,9 @@ function(add_vendored_opus)
 endfunction()
 add_vendored_opus()
 
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(GPIOD REQUIRED IMPORTED_TARGET libgpiodcxx>=2.0)
+
 find_path(VPX_INCLUDE_DIR vpx/vpx_encoder.h)
 find_library(VPX_LIBRARY vpx)
 find_path(MICROHTTPD_INCLUDE_DIR microhttpd.h)
@@ -79,7 +82,8 @@ add_dependencies(rovervision-preview vendored_ffmpeg)
 target_include_directories(rovervision-preview SYSTEM PRIVATE "${FFMPEG_BUILD}" "${FFMPEG_SOURCE}" "${VPX_INCLUDE_DIR}" "${MICROHTTPD_INCLUDE_DIR}")
 target_link_libraries(rovervision-preview PRIVATE
     ${FFMPEG_LIBRARIES} LibDataChannel::LibDataChannelStatic
-    ${VPX_LIBRARY} ${MICROHTTPD_LIBRARY} Opus::opus ALSA::ALSA X11::X11 Threads::Threads ${CMAKE_DL_LIBS} m)
+    ${VPX_LIBRARY} ${MICROHTTPD_LIBRARY} PkgConfig::GPIOD
+    Opus::opus ALSA::ALSA X11::X11 Threads::Threads ${CMAKE_DL_LIBS} m)
 target_compile_features(rovervision-preview PRIVATE cxx_std_17)
 set_target_properties(rovervision-preview PROPERTIES CXX_EXTENSIONS OFF)
 

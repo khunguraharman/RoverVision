@@ -55,7 +55,7 @@ On an arm64 Debian or Raspberry Pi OS Trixie machine, the script builds
 directly. Install these dependencies on that machine first.
 
 ```sh
-sudo apt install build-essential cmake dpkg-dev file git libx11-dev libssl-dev libvpx-dev libmicrohttpd-dev libasound2-dev
+sudo apt install build-essential cmake dpkg-dev file git libx11-dev libssl-dev libvpx-dev libmicrohttpd-dev libasound2-dev pkg-config libgpiod-dev
 git submodule update --init --recursive third_party/ffmpeg third_party/libdatachannel third_party/opus
 ./scripts/build-pi-deb.sh trixie
 ```
@@ -69,7 +69,7 @@ adjust build parallelism (defaults to four).
 On Ubuntu or Raspberry Pi OS, install the build dependencies and initialize the FFmpeg, libdatachannel, and Opus submodules. CMake builds these libraries from source.
 
 ```sh
-sudo apt install build-essential cmake libx11-dev libssl-dev libvpx-dev libmicrohttpd-dev libasound2-dev
+sudo apt install build-essential cmake libx11-dev libssl-dev libvpx-dev libmicrohttpd-dev libasound2-dev pkg-config libgpiod-dev
 git submodule update --init --recursive third_party/ffmpeg third_party/libdatachannel third_party/opus
 make
 ./build/rovervision-preview --list
@@ -138,3 +138,21 @@ track and an optional receive-only Opus audio track to `POST /offer` using
 `Content-Type: application/sdp`. Gather ICE candidates
 before submitting the offer. The response is the SDP answer with the sender's
 LAN candidates. RoverClientApp demonstrates this exchange.
+
+## Focus and record GPIO controls
+
+When streaming starts, RoverVision requests BCM GPIO 17 (physical header pin 11)
+for focus and BCM GPIO 27 (physical header pin 13) for record. Both outputs start
+low, and RoverVision holds both lines for the lifetime of the server. The first command drives its line high, and each subsequent command
+toggles only that line.
+
+RoverClientApp sends `POST /focus` for focus and `POST /record/start` or
+`POST /record/stop` for record. Both recording routes toggle GPIO 27.
+A custom client can also use `POST /record`. Send `Content-Type: application/json`
+and the body `{}`. A successful toggle returns HTTP 204.
+
+The default GPIO device is `/dev/gpiochip0`. Set `ROVERVISION_GPIO_CHIP` to the
+device path for the Pi's header GPIO controller if it uses a different device.
+The RoverVision process needs access to that device. If the lines cannot be
+requested at startup, streaming remains available and GPIO commands return
+HTTP 503.

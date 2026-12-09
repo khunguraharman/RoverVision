@@ -4,9 +4,6 @@
 [submodule "third_party/libdatachannel"]
 	path = third_party/libdatachannel
 	url = https://github.com/paullouisageneau/libdatachannel.git
-[submodule "third_party/libgphoto2"]
-	path = third_party/libgphoto2
-	url = https://github.com/gphoto/libgphoto2.git
 [submodule "third_party/opus"]
 	path = third_party/opus
 	url = https://github.com/xiph/opus.git
