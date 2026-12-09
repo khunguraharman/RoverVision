@@ -2,8 +2,10 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -12,6 +14,7 @@
 
 #include <strings.h>
 
+#include <gpiod.hpp>
 #include <microhttpd.h>
 #include <rtc/rtc.hpp>
 
@@ -19,6 +22,29 @@ namespace rovervision {
 namespace {
 
 constexpr std::size_t maxOfferBytes = 32 * 1024;
+constexpr unsigned int focusLine = 17;
+constexpr unsigned int recordLine = 27;
+
+std::optional<gpiod::line_request> requestCameraLines()
+{
+    const char* path = std::getenv("ROVERVISION_GPIO_CHIP");
+    if (!path || !*path) {
+        path = "/dev/gpiochip0";
+    }
+    try {
+        gpiod::chip chip(path);
+        gpiod::line_settings settings;
+        settings.set_direction(gpiod::line::direction::OUTPUT)
+                .set_output_value(gpiod::line::value::INACTIVE);
+        return chip.prepare_request()
+                   .set_consumer("rovervision")
+                   .add_line_settings({focusLine, recordLine}, settings)
+                   .do_request();
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "Camera GPIO unavailable on %s: %s\n", path, error.what());
+        return std::nullopt;
+    }
+}
 
 MHD_Result respond(MHD_Connection* connection, unsigned int status, const std::string& body,
                    const char* contentType = "text/plain; charset=utf-8")
@@ -35,8 +61,8 @@ MHD_Result respond(MHD_Connection* connection, unsigned int status, const std::s
     return result;
 }
 
-struct OfferUpload {
-    std::string sdp;
+struct RequestBody {
+    std::string data;
     bool tooLarge = false;
 };
 
@@ -63,7 +89,9 @@ int findPayload(const rtc::Description::Media& media, const char* codec, int clo
 class WebRtcServer::Impl {
 public:
     explicit Impl(bool audioEnabled)
-        : audioEnabled_(audioEnabled), daemon_(MHD_start_daemon(MHD_USE_INTERNAL_POLLING_THREAD, httpPort, nullptr, nullptr,
+        : audioEnabled_(audioEnabled), cameraLines_(requestCameraLines()),
+          daemon_(MHD_start_daemon(MHD_USE_INTERNAL_POLLING_THREAD | MHD_USE_THREAD_PER_CONNECTION,
+                                    httpPort, nullptr, nullptr,
                                     handle, this, MHD_OPTION_CONNECTION_LIMIT, 16u,
                                     MHD_OPTION_CONNECTION_TIMEOUT, 10u,
                                     MHD_OPTION_NOTIFY_COMPLETED, complete, nullptr, MHD_OPTION_END),
@@ -87,37 +115,52 @@ private:
                              std::size_t* size, void** request) noexcept
     {
         try {
-            if (std::strcmp(url, "/offer") != 0 || std::strcmp(method, "POST") != 0) {
+            const bool focus = std::strcmp(url, "/focus") == 0;
+            const bool record = std::strcmp(url, "/record") == 0 ||
+                                std::strcmp(url, "/record/start") == 0 ||
+                                std::strcmp(url, "/record/stop") == 0;
+            const bool cameraCommand = focus || record;
+            if (std::strcmp(method, "POST") != 0 ||
+                (!cameraCommand && std::strcmp(url, "/offer") != 0)) {
                 return respond(connection, MHD_HTTP_NOT_FOUND, "Not found");
             }
             const char* type = MHD_lookup_connection_value(connection, MHD_HEADER_KIND,
                                                             MHD_HTTP_HEADER_CONTENT_TYPE);
-            if (!type || std::strcmp(type, "application/sdp") != 0) {
-                return respond(connection, MHD_HTTP_UNSUPPORTED_MEDIA_TYPE, "Send an application/sdp offer.");
+            const char* expectedType = cameraCommand ? "application/json" : "application/sdp";
+            if (!type || strcasecmp(type, expectedType) != 0) {
+                return respond(connection, MHD_HTTP_UNSUPPORTED_MEDIA_TYPE, expectedType);
             }
 
             if (*request == nullptr) {
-                *request = new OfferUpload;
+                *request = new RequestBody;
                 return MHD_YES;
             }
-            auto& offer = *static_cast<OfferUpload*>(*request);
+            auto& body = *static_cast<RequestBody*>(*request);
             if (*size != 0) {
-                if (*size > maxOfferBytes - offer.sdp.size()) {
-                    offer.tooLarge = true;
+                const std::size_t limit = cameraCommand ? 2 : maxOfferBytes;
+                if (*size > limit - body.data.size()) {
+                    body.tooLarge = true;
                 }
-                if (!offer.tooLarge) {
-                    offer.sdp.append(data, *size);
+                if (!body.tooLarge) {
+                    body.data.append(data, *size);
                 }
                 *size = 0;
                 return MHD_YES;
             }
-            if (offer.tooLarge) {
-                return respond(connection, 413, "SDP offer is too large.");
+            if (body.tooLarge) {
+                return respond(connection, 413, "Request body is too large.");
             }
             auto& server = *static_cast<Impl*>(context);
-            return respond(connection, MHD_HTTP_OK, server.answer(offer.sdp), "application/sdp");
+            if (cameraCommand) {
+                if (body.data != "{}") {
+                    return respond(connection, MHD_HTTP_BAD_REQUEST, "Expected an empty JSON object.");
+                }
+                return server.toggleCameraLine(connection, focus ? focusLine : recordLine);
+            }
+            std::lock_guard<std::mutex> lock(server.signalingMutex_);
+            return respond(connection, MHD_HTTP_OK, server.answer(body.data), "application/sdp");
         } catch (const std::exception& error) {
-            std::fprintf(stderr, "WebRTC signaling: %s\n", error.what());
+            std::fprintf(stderr, "HTTP request: %s\n", error.what());
             try {
                 return respond(connection, MHD_HTTP_BAD_REQUEST, "Could not negotiate a VP8 video stream.");
             } catch (...) {
@@ -128,8 +171,26 @@ private:
 
     static void complete(void*, MHD_Connection*, void** request, MHD_RequestTerminationCode)
     {
-        delete static_cast<OfferUpload*>(*request);
+        delete static_cast<RequestBody*>(*request);
         *request = nullptr;
+    }
+
+    MHD_Result toggleCameraLine(MHD_Connection* connection, unsigned int offset)
+    {
+        if (!cameraLines_) {
+            return respond(connection, MHD_HTTP_SERVICE_UNAVAILABLE, "Camera GPIO unavailable.");
+        }
+
+        try {
+            std::lock_guard<std::mutex> lock(cameraMutex_);
+            using Value = gpiod::line::value;
+            const auto current = cameraLines_->get_value(offset);
+            cameraLines_->set_value(offset, current == Value::ACTIVE ? Value::INACTIVE : Value::ACTIVE);
+        } catch (const std::exception& error) {
+            std::fprintf(stderr, "Could not toggle GPIO %u: %s\n", offset, error.what());
+            return respond(connection, MHD_HTTP_INTERNAL_SERVER_ERROR, "Could not toggle camera GPIO.");
+        }
+        return respond(connection, MHD_HTTP_NO_CONTENT, "");
     }
 
     std::string answer(const std::string& offerSdp)
@@ -215,9 +276,12 @@ private:
     }
 
     bool audioEnabled_;
+    std::mutex signalingMutex_;
     mutable std::mutex viewerMutex_;
     Viewer viewer_;
-    // Stop HTTP callbacks before destroying the viewer and mutex.
+    std::mutex cameraMutex_;
+    std::optional<gpiod::line_request> cameraLines_;
+    // Stop HTTP callbacks before releasing resources used by the handlers.
     std::unique_ptr<MHD_Daemon, decltype(&MHD_stop_daemon)> daemon_;
 };
 

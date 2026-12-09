@@ -40,7 +40,7 @@ if [[ $architecture == amd64 ]]; then
             apt-get update
             apt-get install -y --no-install-recommends \
                 build-essential cmake dpkg-dev file git libx11-dev libssl-dev \
-                libvpx-dev libmicrohttpd-dev libasound2-dev
+                libvpx-dev libmicrohttpd-dev libasound2-dev pkg-config libgpiod-dev
             exec setpriv --reuid "$1" --regid "$2" --clear-groups \
                 env HOME=/tmp ./scripts/build-pi-deb.sh "$3"
         ' bash "${SUDO_UID:-$(id -u)}" "${SUDO_GID:-$(id -g)}" "$release"
