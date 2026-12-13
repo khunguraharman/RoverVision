@@ -8,6 +8,8 @@ if(NOT FFMPEG_MAKE)
     message(FATAL_ERROR "GNU Make is required to build the vendored FFmpeg")
 endif()
 
+set(ROVERVISION_FFMPEG_JOBS 4 CACHE STRING "Parallel jobs for the vendored FFmpeg build")
+
 set(FFMPEG_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ffmpeg")
 set(FFMPEG_BUILD "${CMAKE_CURRENT_BINARY_DIR}/ffmpeg")
 if(NOT EXISTS "${FFMPEG_SOURCE}/configure")
@@ -31,6 +33,7 @@ ExternalProject_Add(vendored_ffmpeg
         --disable-everything --enable-indev=v4l2
         --enable-decoder=rawvideo,mjpeg,h264,mpeg4,cpia
         --enable-parser=h264,mpeg4video
+    BUILD_COMMAND "${FFMPEG_MAKE}" -j${ROVERVISION_FFMPEG_JOBS}
     BUILD_ALWAYS TRUE
     BUILD_BYPRODUCTS ${FFMPEG_LIBRARIES}
     INSTALL_COMMAND ""

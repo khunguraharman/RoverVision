@@ -55,38 +55,41 @@ On an arm64 Debian or Raspberry Pi OS Trixie machine, the script builds
 directly. Install these dependencies on that machine first.
 
 ```sh
-sudo apt install build-essential cmake dpkg-dev file git libx11-dev libssl-dev libvpx-dev libmicrohttpd-dev libasound2-dev pkg-config libgpiod-dev
+sudo apt install build-essential cmake ninja-build dpkg-dev file git libx11-dev libssl-dev libvpx-dev libmicrohttpd-dev libasound2-dev pkg-config libgpiod-dev
 git submodule update --init --recursive third_party/ffmpeg third_party/libdatachannel third_party/opus
 ./scripts/build-pi-deb.sh trixie
 ```
 
 The script writes the release-specific `.deb` to `build-pi-packages/`. Copy
 the file to the Pi and install it using APT as shown above. Set `JOBS` to
-adjust build parallelism (defaults to four).
+adjust the parallel job limit for Ninja and for FFmpeg’s Make build (each defaults to four).
 
 ## Run the preview from a source build
 
 On Ubuntu or Raspberry Pi OS, install the build dependencies and initialize the FFmpeg, libdatachannel, and Opus submodules. CMake builds these libraries from source.
 
 ```sh
-sudo apt install build-essential cmake libx11-dev libssl-dev libvpx-dev libmicrohttpd-dev libasound2-dev pkg-config libgpiod-dev
+sudo apt install build-essential cmake ninja-build libx11-dev libssl-dev libvpx-dev libmicrohttpd-dev libasound2-dev pkg-config libgpiod-dev
 git submodule update --init --recursive third_party/ffmpeg third_party/libdatachannel third_party/opus
-make
-./build/rovervision-preview --list
+cmake -S . -B build-ninja -G Ninja
+cmake --build build-ninja
+./build-ninja/rovervision-preview --list
 ```
 
-To configure and build directly with CMake, run `cmake -S . -B build` followed by `cmake --build build`.
+Ninja builds RoverVision and its CMake dependencies. FFmpeg uses GNU Make with
+four parallel jobs by default. Set `-DROVERVISION_FFMPEG_JOBS=<count>` when
+configuring to change that limit.
 
 Select the capture device from the list and substitute its actual path.
 
 ```sh
-./build/rovervision-preview --preview /dev/video2
+./build-ninja/rovervision-preview --preview /dev/video2
 ```
 
 If you need to specify a resolution or input format supported by the capture device:
 
 ```sh
-./build/rovervision-preview --preview /dev/video2 1280x720 mjpeg
+./build-ninja/rovervision-preview --preview /dev/video2 1280x720 mjpeg
 ```
 
 Press `q` or close the preview window to quit. RoverVision prints the negotiated resolution and any frame rate reported by the device. Actual motion cadence depends on both the HDMI output and the capture device.
@@ -95,7 +98,7 @@ Press `q` or close the preview window to quit. RoverVision prints the negotiated
 
 Start the sender on the computer or Pi connected to the camera. Use
 `rovervision-preview` for the installed package, or
-`./build/rovervision-preview` from a source build. With no arguments,
+`./build-ninja/rovervision-preview` from a source build. With no arguments,
 RoverVision selects the first accessible video capture input detected by FFmpeg
 and starts the WebRTC sender.
 
@@ -143,13 +146,14 @@ LAN candidates. RoverClientApp demonstrates this exchange.
 
 When streaming starts, RoverVision requests BCM GPIO 17 (physical header pin 11)
 for focus and BCM GPIO 27 (physical header pin 13) for record. Both outputs start
-low, and RoverVision holds both lines for the lifetime of the server. The first command drives its line high, and each subsequent command
-toggles only that line.
+low. Each focus command drives GPIO 17 high for one second. Each record command
+drives GPIO 17 and GPIO 27 high together for 200 ms to simulate a full
+shutter press. Both outputs return low after each press.
 
-RoverClientApp sends `POST /focus` for focus and `POST /record/start` or
-`POST /record/stop` for record. Both recording routes toggle GPIO 27.
-A custom client can also use `POST /record`. Send `Content-Type: application/json`
-and the body `{}`. A successful toggle returns HTTP 204.
+RoverClientApp sends `POST /focus` for autofocus and `POST /record` to toggle
+recording on the camera. Both requests use `Content-Type: application/json` and
+the body `{}`. The server returns HTTP 204 after releasing the outputs, or HTTP 409
+if another camera pulse is already in progress.
 
 The default GPIO device is `/dev/gpiochip0`. Set `ROVERVISION_GPIO_CHIP` to the
 device path for the Pi's header GPIO controller if it uses a different device.

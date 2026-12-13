@@ -39,7 +39,7 @@ if [[ $architecture == amd64 ]]; then
         debian:trixie-slim bash -ec '
             apt-get update
             apt-get install -y --no-install-recommends \
-                build-essential cmake dpkg-dev file git libx11-dev libssl-dev \
+                build-essential cmake ninja-build dpkg-dev file git libx11-dev libssl-dev \
                 libvpx-dev libmicrohttpd-dev libasound2-dev pkg-config libgpiod-dev
             exec setpriv --reuid "$1" --regid "$2" --clear-groups \
                 env HOME=/tmp ./scripts/build-pi-deb.sh "$3"
@@ -59,7 +59,7 @@ if [[ ${VERSION_CODENAME:-} != "$release" ]]; then
     exit 1
 fi
 
-for tool in cmake cpack dpkg-shlibdeps file; do
+for tool in cmake cpack dpkg-shlibdeps file ninja; do
     if ! command -v "$tool" >/dev/null; then
         printf 'Missing %s. Install the build dependencies listed in README.md.\n' "$tool" >&2
         exit 1
@@ -70,8 +70,9 @@ mkdir -p -- "$output"
 staging=$(mktemp -d "$output/.build.XXXXXXXX")
 trap 'find "$staging" -depth -delete' EXIT
 
-build="$repo/build-pi-$release"
-cmake -S "$repo" -B "$build" -DCMAKE_BUILD_TYPE=Release
+build="$repo/build-pi-$release-ninja"
+cmake -S "$repo" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DROVERVISION_FFMPEG_JOBS="${JOBS:-4}"
 cmake --build "$build" --parallel "${JOBS:-4}"
 (cd "$build" && cpack -G DEB -B "$staging")
 

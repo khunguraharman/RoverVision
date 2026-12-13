@@ -24,6 +24,8 @@ namespace {
 constexpr std::size_t maxOfferBytes = 32 * 1024;
 constexpr unsigned int focusLine = 17;
 constexpr unsigned int recordLine = 27;
+constexpr auto focusPressDuration = std::chrono::milliseconds(1000);
+constexpr auto recordPressDuration = std::chrono::milliseconds(200);
 
 std::optional<gpiod::line_request> requestCameraLines()
 {
@@ -116,9 +118,7 @@ private:
     {
         try {
             const bool focus = std::strcmp(url, "/focus") == 0;
-            const bool record = std::strcmp(url, "/record") == 0 ||
-                                std::strcmp(url, "/record/start") == 0 ||
-                                std::strcmp(url, "/record/stop") == 0;
+            const bool record = std::strcmp(url, "/record") == 0;
             const bool cameraCommand = focus || record;
             if (std::strcmp(method, "POST") != 0 ||
                 (!cameraCommand && std::strcmp(url, "/offer") != 0)) {
@@ -155,7 +155,7 @@ private:
                 if (body.data != "{}") {
                     return respond(connection, MHD_HTTP_BAD_REQUEST, "Expected an empty JSON object.");
                 }
-                return server.toggleCameraLine(connection, focus ? focusLine : recordLine);
+                return server.pulseCameraLines(connection, record);
             }
             std::lock_guard<std::mutex> lock(server.signalingMutex_);
             return respond(connection, MHD_HTTP_OK, server.answer(body.data), "application/sdp");
@@ -175,20 +175,26 @@ private:
         *request = nullptr;
     }
 
-    MHD_Result toggleCameraLine(MHD_Connection* connection, unsigned int offset)
+    MHD_Result pulseCameraLines(MHD_Connection* connection, bool record)
     {
         if (!cameraLines_) {
             return respond(connection, MHD_HTTP_SERVICE_UNAVAILABLE, "Camera GPIO unavailable.");
         }
 
         try {
-            std::lock_guard<std::mutex> lock(cameraMutex_);
+            std::unique_lock<std::mutex> lock(cameraMutex_, std::try_to_lock);
+            if (!lock.owns_lock()) {
+                return respond(connection, MHD_HTTP_CONFLICT, "Camera GPIO is busy.");
+            }
             using Value = gpiod::line::value;
-            const auto current = cameraLines_->get_value(offset);
-            cameraLines_->set_value(offset, current == Value::ACTIVE ? Value::INACTIVE : Value::ACTIVE);
+            cameraLines_->set_values({{focusLine, Value::ACTIVE},
+                                      {recordLine, record ? Value::ACTIVE : Value::INACTIVE}});
+            std::this_thread::sleep_for(record ? recordPressDuration : focusPressDuration);
+            cameraLines_->set_values({{focusLine, Value::INACTIVE}, {recordLine, Value::INACTIVE}});
         } catch (const std::exception& error) {
-            std::fprintf(stderr, "Could not toggle GPIO %u: %s\n", offset, error.what());
-            return respond(connection, MHD_HTTP_INTERNAL_SERVER_ERROR, "Could not toggle camera GPIO.");
+            std::fprintf(stderr, "Could not pulse camera GPIO for %s: %s\n",
+                         record ? "record" : "focus", error.what());
+            return respond(connection, MHD_HTTP_INTERNAL_SERVER_ERROR, "Could not pulse camera GPIO.");
         }
         return respond(connection, MHD_HTTP_NO_CONTENT, "");
     }
