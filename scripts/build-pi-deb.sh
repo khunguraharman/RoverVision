@@ -35,12 +35,12 @@ if [[ $architecture == amd64 ]]; then
     # Install dependencies as container root, then build as the checkout owner.
     docker run --rm --platform linux/arm64 \
         --mount "type=bind,source=$repo,target=/workspace" --workdir /workspace \
-        --env "JOBS=${JOBS:-4}" --env DEBIAN_FRONTEND=noninteractive \
+        --env "JOBS=${JOBS:-4}" --env ROVERVISION_ENABLE_H264 --env DEBIAN_FRONTEND=noninteractive \
         debian:trixie-slim bash -ec '
             apt-get update
             apt-get install -y --no-install-recommends \
                 build-essential cmake ninja-build dpkg-dev file git libx11-dev libssl-dev \
-                libvpx-dev libmicrohttpd-dev libasound2-dev pkg-config libgpiod-dev
+                libvpx-dev libx264-dev libmicrohttpd-dev libasound2-dev pkg-config libgpiod-dev
             exec setpriv --reuid "$1" --regid "$2" --clear-groups \
                 env HOME=/tmp ./scripts/build-pi-deb.sh "$3"
         ' bash "${SUDO_UID:-$(id -u)}" "${SUDO_GID:-$(id -g)}" "$release"
@@ -72,7 +72,8 @@ trap 'find "$staging" -depth -delete' EXIT
 
 build="$repo/build-pi-$release-ninja"
 cmake -S "$repo" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    -DROVERVISION_FFMPEG_JOBS="${JOBS:-4}"
+    -DROVERVISION_FFMPEG_JOBS="${JOBS:-4}" \
+    -DROVERVISION_ENABLE_H264="${ROVERVISION_ENABLE_H264:-ON}"
 cmake --build "$build" --parallel "${JOBS:-4}"
 (cd "$build" && cpack -G DEB -B "$staging")
 

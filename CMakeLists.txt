@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.16)
 project(RoverVision VERSION 0.1.0 LANGUAGES C CXX)
 
+option(ROVERVISION_ENABLE_H264 "Encode WebRTC video as H.264 instead of VP8" OFF)
+
 include(ExternalProject)
 find_package(Threads REQUIRED)
 find_program(FFMPEG_MAKE NAMES make)
@@ -56,12 +58,19 @@ add_vendored_opus()
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GPIOD REQUIRED IMPORTED_TARGET libgpiodcxx>=2.0)
 
-find_path(VPX_INCLUDE_DIR vpx/vpx_encoder.h)
-find_library(VPX_LIBRARY vpx)
+if(ROVERVISION_ENABLE_H264)
+    pkg_check_modules(X264 REQUIRED IMPORTED_TARGET x264)
+else()
+    find_path(VPX_INCLUDE_DIR vpx/vpx_encoder.h)
+    find_library(VPX_LIBRARY vpx)
+    if(NOT VPX_INCLUDE_DIR OR NOT VPX_LIBRARY)
+        message(FATAL_ERROR "VP8 streaming requires libvpx-dev")
+    endif()
+endif()
 find_path(MICROHTTPD_INCLUDE_DIR microhttpd.h)
 find_library(MICROHTTPD_LIBRARY microhttpd)
-if(NOT VPX_INCLUDE_DIR OR NOT VPX_LIBRARY OR NOT MICROHTTPD_INCLUDE_DIR OR NOT MICROHTTPD_LIBRARY)
-    message(FATAL_ERROR "WebRTC streaming requires libvpx-dev and libmicrohttpd-dev")
+if(NOT MICROHTTPD_INCLUDE_DIR OR NOT MICROHTTPD_LIBRARY)
+    message(FATAL_ERROR "WebRTC streaming requires libmicrohttpd-dev")
 endif()
 
 if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libdatachannel/deps/libjuice/CMakeLists.txt")
@@ -82,11 +91,18 @@ add_executable(rovervision-preview
 )
 target_include_directories(rovervision-preview PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 add_dependencies(rovervision-preview vendored_ffmpeg)
-target_include_directories(rovervision-preview SYSTEM PRIVATE "${FFMPEG_BUILD}" "${FFMPEG_SOURCE}" "${VPX_INCLUDE_DIR}" "${MICROHTTPD_INCLUDE_DIR}")
+target_include_directories(rovervision-preview SYSTEM PRIVATE "${FFMPEG_BUILD}" "${FFMPEG_SOURCE}" "${MICROHTTPD_INCLUDE_DIR}")
 target_link_libraries(rovervision-preview PRIVATE
     ${FFMPEG_LIBRARIES} LibDataChannel::LibDataChannelStatic
-    ${VPX_LIBRARY} ${MICROHTTPD_LIBRARY} PkgConfig::GPIOD
+    ${MICROHTTPD_LIBRARY} PkgConfig::GPIOD
     Opus::opus ALSA::ALSA X11::X11 Threads::Threads ${CMAKE_DL_LIBS} m)
+if(ROVERVISION_ENABLE_H264)
+    target_compile_definitions(rovervision-preview PRIVATE ROVERVISION_ENABLE_H264)
+    target_link_libraries(rovervision-preview PRIVATE PkgConfig::X264)
+else()
+    target_include_directories(rovervision-preview SYSTEM PRIVATE "${VPX_INCLUDE_DIR}")
+    target_link_libraries(rovervision-preview PRIVATE ${VPX_LIBRARY})
+endif()
 target_compile_features(rovervision-preview PRIVATE cxx_std_17)
 set_target_properties(rovervision-preview PROPERTIES CXX_EXTENSIONS OFF)
 

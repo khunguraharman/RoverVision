@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <string>
 
 namespace rtc {
 class Track;
@@ -12,7 +13,7 @@ class WebRtcServer {
 public:
     static constexpr unsigned short httpPort = 8080;
 
-    explicit WebRtcServer(bool audioEnabled);
+    explicit WebRtcServer(bool audioEnabled, std::string h264ProfileLevelId = {});
     ~WebRtcServer();
     std::shared_ptr<rtc::Track> openTrack() const;
     std::shared_ptr<rtc::Track> openAudioTrack() const;

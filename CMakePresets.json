@@ -1,0 +1,37 @@
+{
+  "version": 2,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 20
+  },
+  "configurePresets": [
+    {
+      "name": "vp8",
+      "displayName": "VP8 Release",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "ROVERVISION_ENABLE_H264": "OFF"
+      }
+    },
+    {
+      "name": "h264",
+      "displayName": "H.264 Release",
+      "inherits": "vp8",
+      "cacheVariables": {
+        "ROVERVISION_ENABLE_H264": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "vp8",
+      "configurePreset": "vp8"
+    },
+    {
+      "name": "h264",
+      "configurePreset": "h264"
+    }
+  ]
+}

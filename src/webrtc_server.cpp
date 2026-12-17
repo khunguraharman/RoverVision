@@ -8,6 +8,7 @@
 #include <optional>
 #include <random>
 #include <stdexcept>
+#include <string_view>
 #include <string>
 #include <thread>
 #include <utility>
@@ -22,9 +23,9 @@ namespace rovervision {
 namespace {
 
 constexpr std::size_t maxOfferBytes = 32 * 1024;
-constexpr unsigned int focusLine = 17;
-constexpr unsigned int recordLine = 27;
-constexpr auto focusPressDuration = std::chrono::milliseconds(1000);
+constexpr unsigned int focusLine = 27;
+constexpr unsigned int recordLine = 17;
+constexpr auto focusPressDuration = std::chrono::milliseconds(200);
 constexpr auto recordPressDuration = std::chrono::milliseconds(200);
 
 std::optional<gpiod::line_request> requestCameraLines()
@@ -74,12 +75,60 @@ struct Viewer {
     std::shared_ptr<rtc::Track> audioTrack;
 };
 
-int findPayload(const rtc::Description::Media& media, const char* codec, int clockRate)
+constexpr const char* videoCodec =
+#ifdef ROVERVISION_ENABLE_H264
+    "H264";
+#else
+    "VP8";
+#endif
+
+bool supportsH264(const std::vector<std::string>& fmtps, const std::string& localProfileLevelId)
+{
+    bool packetizationMode1 = false;
+    std::string_view profileLevelId;
+    for (std::string_view fmtp : fmtps) {
+        while (!fmtp.empty()) {
+            const auto separator = fmtp.find(';');
+            auto field = fmtp.substr(0, separator);
+            const auto first = field.find_first_not_of(" \t");
+            if (first != std::string_view::npos) {
+                field = field.substr(first, field.find_last_not_of(" \t") - first + 1);
+            }
+            constexpr std::string_view key = "profile-level-id=";
+            if (field == "packetization-mode=1") {
+                packetizationMode1 = true;
+            } else if (field.substr(0, key.size()) == key) {
+                profileLevelId = field.substr(key.size());
+            }
+            if (separator == std::string_view::npos) {
+                break;
+            }
+            fmtp.remove_prefix(separator + 1);
+        }
+    }
+    if (!packetizationMode1 || profileLevelId.size() != 6 ||
+        profileLevelId.find_first_not_of("0123456789abcdefABCDEF") != std::string_view::npos) {
+        return false;
+    }
+
+    const auto offered = std::stoul(std::string(profileLevelId), nullptr, 16);
+    const auto local = std::stoul(localProfileLevelId, nullptr, 16);
+    // RFC 6184 permits equivalent constrained-baseline profile identifiers.
+    const auto profile = offered >> 8;
+    const bool constrainedBaseline = (profile & 0xff4f) == 0x4240 ||
+                                     (profile & 0xff8f) == 0x4d80 ||
+                                     (profile & 0xffcf) == 0x58c0;
+    return constrainedBaseline && (offered & 0xff) >= (local & 0xff);
+}
+
+int findPayload(const rtc::Description::Media& media, const char* codec, int clockRate,
+                const std::string& h264ProfileLevelId = {})
 {
     for (const int type : media.payloadTypes()) {
         const auto* mapping = media.rtpMap(type);
         if (mapping && strcasecmp(mapping->format.c_str(), codec) == 0 && mapping->clockRate == clockRate &&
-            type >= 96 && type <= 127) {
+            type >= 96 && type <= 127 &&
+            (h264ProfileLevelId.empty() || supportsH264(mapping->fmtps, h264ProfileLevelId))) {
             return type;
         }
     }
@@ -90,8 +139,8 @@ int findPayload(const rtc::Description::Media& media, const char* codec, int clo
 
 class WebRtcServer::Impl {
 public:
-    explicit Impl(bool audioEnabled)
-        : audioEnabled_(audioEnabled), cameraLines_(requestCameraLines()),
+    Impl(bool audioEnabled, std::string h264ProfileLevelId)
+        : audioEnabled_(audioEnabled), h264ProfileLevelId_(std::move(h264ProfileLevelId)), cameraLines_(requestCameraLines()),
           daemon_(MHD_start_daemon(MHD_USE_INTERNAL_POLLING_THREAD | MHD_USE_THREAD_PER_CONNECTION,
                                     httpPort, nullptr, nullptr,
                                     handle, this, MHD_OPTION_CONNECTION_LIMIT, 16u,
@@ -162,7 +211,7 @@ private:
         } catch (const std::exception& error) {
             std::fprintf(stderr, "HTTP request: %s\n", error.what());
             try {
-                return respond(connection, MHD_HTTP_BAD_REQUEST, "Could not negotiate a VP8 video stream.");
+                return respond(connection, MHD_HTTP_BAD_REQUEST, std::string("Could not negotiate a ") + videoCodec + " video stream.");
             } catch (...) {
                 return MHD_NO;
             }
@@ -219,9 +268,9 @@ private:
                 throw std::runtime_error("Expected one video track and up to one audio track");
             }
         }
-        const int payloadType = videoOffer ? findPayload(*videoOffer, "VP8", 90000) : -1;
+        const int payloadType = videoOffer ? findPayload(*videoOffer, videoCodec, 90000, h264ProfileLevelId_) : -1;
         if (payloadType < 0) {
-            throw std::runtime_error("The viewer did not offer VP8");
+            throw std::runtime_error(std::string("The viewer did not offer compatible ") + videoCodec);
         }
 
         rtc::Configuration configuration;
@@ -231,12 +280,20 @@ private:
 
         const rtc::SSRC ssrc = std::random_device{}();
         rtc::Description::Video video(videoOffer->mid(), rtc::Description::Direction::SendOnly);
+#ifdef ROVERVISION_ENABLE_H264
+        video.addH264Codec(payloadType, "profile-level-id=" + h264ProfileLevelId_ + ";packetization-mode=1");
+#else
         video.addVP8Codec(payloadType);
+#endif
         video.addSSRC(ssrc, "rovervision", "rovervision", "camera");
         auto track = peer->addTrack(video);
 
         auto rtp = std::make_shared<rtc::RtpPacketizationConfig>(ssrc, "rovervision", payloadType, 90000);
+#ifdef ROVERVISION_ENABLE_H264
+        auto packetizer = std::make_shared<rtc::H264RtpPacketizer>(rtc::NalUnit::Separator::StartSequence, rtp);
+#else
         auto packetizer = std::make_shared<rtc::VP8RtpPacketizer>(rtp);
+#endif
         packetizer->addToChain(std::make_shared<rtc::RtcpSrReporter>(rtp));
         packetizer->addToChain(std::make_shared<rtc::RtcpNackResponder>());
         track->setMediaHandler(packetizer);
@@ -282,6 +339,7 @@ private:
     }
 
     bool audioEnabled_;
+    std::string h264ProfileLevelId_;
     std::mutex signalingMutex_;
     mutable std::mutex viewerMutex_;
     Viewer viewer_;
@@ -291,7 +349,8 @@ private:
     std::unique_ptr<MHD_Daemon, decltype(&MHD_stop_daemon)> daemon_;
 };
 
-WebRtcServer::WebRtcServer(bool audioEnabled) : impl_(std::make_unique<Impl>(audioEnabled)) {}
+WebRtcServer::WebRtcServer(bool audioEnabled, std::string h264ProfileLevelId)
+    : impl_(std::make_unique<Impl>(audioEnabled, std::move(h264ProfileLevelId))) {}
 WebRtcServer::~WebRtcServer() = default;
 
 std::shared_ptr<rtc::Track> WebRtcServer::openTrack() const

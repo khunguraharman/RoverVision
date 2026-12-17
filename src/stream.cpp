@@ -5,6 +5,7 @@
 #include <chrono>
 #include <csignal>
 #include <cstdio>
+#include <cstdint>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -14,8 +15,12 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libswscale/swscale.h>
+#ifdef ROVERVISION_ENABLE_H264
+#include <x264.h>
+#else
 #include <vpx/vp8cx.h>
 #include <vpx/vpx_encoder.h>
+#endif
 }
 
 #include <rtc/track.hpp>
@@ -35,9 +40,128 @@ void stopStreaming(int)
     stopping = 1;
 }
 
-class Vp8Encoder {
+void sendEncodedFrame(const std::shared_ptr<rtc::Track>& track, const void* data, std::size_t size,
+                      std::chrono::milliseconds timestamp, bool keyFrame)
+{
+    if (!track->isOpen()) {
+        return;
+    }
+    rtc::FrameInfo info{std::chrono::duration<double>(timestamp)};
+    info.isKeyFrame = keyFrame;
+    try {
+        track->sendFrame(static_cast<const std::byte*>(data), size, info);
+    } catch (const std::exception&) {
+        if (track->isOpen()) {
+            throw;
+        }
+    }
+}
+
+#ifdef ROVERVISION_ENABLE_H264
+class VideoEncoder {
 public:
-    Vp8Encoder(int width, int height, std::chrono::steady_clock::time_point start)
+    VideoEncoder(int width, int height, std::chrono::steady_clock::time_point start)
+        : width_(width & ~1), height_(height & ~1), start_(start)
+    {
+        x264_param_t params{};
+        if (x264_param_default_preset(&params, "ultrafast", "zerolatency") < 0) {
+            throw std::runtime_error("Could not configure H.264 encoder");
+        }
+        params.i_width = width_;
+        params.i_height = height_;
+        params.i_csp = X264_CSP_I420;
+        params.i_fps_num = 30;
+        params.i_fps_den = 1;
+        params.i_timebase_num = 1;
+        params.i_timebase_den = 1000;
+        params.b_vfr_input = 1;
+        params.i_threads = 2;
+        params.i_keyint_max = 30;
+        params.b_annexb = 1;
+        params.b_repeat_headers = 1;
+        params.rc.i_rc_method = X264_RC_ABR;
+        params.rc.i_bitrate = std::max(600, width_ * height_ / 500);
+        params.rc.i_vbv_max_bitrate = params.rc.i_bitrate;
+        params.rc.i_vbv_buffer_size = params.rc.i_bitrate / 2;
+        if (x264_param_apply_profile(&params, "baseline") < 0) {
+            throw std::runtime_error("Could not apply H.264 baseline profile");
+        }
+        codec_.reset(x264_encoder_open(&params));
+        if (!codec_) {
+            throw std::runtime_error("Could not open H.264 encoder");
+        }
+
+        x264_nal_t* nals = nullptr;
+        int count = 0;
+        if (x264_encoder_headers(codec_.get(), &nals, &count) < 0) {
+            throw std::runtime_error("Could not read H.264 encoder headers");
+        }
+        for (int i = 0; i < count; ++i) {
+            if (nals[i].i_type == NAL_SPS && nals[i].i_payload >= 8) {
+                // Skip the four-byte Annex B start code and the NAL header.
+                const auto* sps = nals[i].p_payload + 5;
+                char profile[7];
+                std::snprintf(profile, sizeof(profile), "%02x%02x%02x",
+                              unsigned(sps[0]), unsigned(sps[1]), unsigned(sps[2]));
+                profileLevelId_ = profile;
+                break;
+            }
+        }
+        if (profileLevelId_.empty()) {
+            throw std::runtime_error("Could not determine H.264 profile and level");
+        }
+        if (x264_picture_alloc(&image_, X264_CSP_I420, width_, height_) < 0) {
+            throw std::runtime_error("Could not allocate H.264 input image");
+        }
+    }
+
+    ~VideoEncoder() { x264_picture_clean(&image_); }
+
+    const std::string& profileLevelId() const { return profileLevelId_; }
+
+    void send(const AVFrame& frame, const std::shared_ptr<rtc::Track>& track)
+    {
+        scaler_.reset(sws_getCachedContext(scaler_.release(), frame.width, frame.height,
+                                          static_cast<AVPixelFormat>(frame.format), width_, height_,
+                                          AV_PIX_FMT_YUV420P, SWS_BILINEAR, nullptr, nullptr, nullptr));
+        if (!scaler_ || sws_scale(scaler_.get(), frame.data, frame.linesize, 0, frame.height,
+                                  image_.img.plane, image_.img.i_stride) < 0) {
+            throw std::runtime_error("Could not convert video for H.264");
+        }
+        const auto timestamp = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - start_);
+        image_.i_pts = timestamp.count();
+        image_.i_type = lastTrack_.lock() != track ? X264_TYPE_IDR : X264_TYPE_AUTO;
+
+        x264_nal_t* nals = nullptr;
+        int count = 0;
+        x264_picture_t output{};
+        const int bytes = x264_encoder_encode(codec_.get(), &nals, &count, &image_, &output);
+        if (bytes < 0) {
+            throw std::runtime_error("Could not encode H.264 frame");
+        }
+        if (bytes > 0) {
+            // x264 returns all NAL units for the access unit in a contiguous buffer.
+            sendEncodedFrame(track, nals[0].p_payload, bytes,
+                             std::chrono::milliseconds(output.i_pts), output.b_keyframe);
+            lastTrack_ = track;
+        }
+    }
+
+private:
+    int width_;
+    int height_;
+    std::chrono::steady_clock::time_point start_;
+    std::unique_ptr<x264_t, decltype(&x264_encoder_close)> codec_{nullptr, x264_encoder_close};
+    x264_picture_t image_{};
+    std::unique_ptr<SwsContext, decltype(&sws_freeContext)> scaler_{nullptr, sws_freeContext};
+    std::weak_ptr<rtc::Track> lastTrack_;
+    std::string profileLevelId_;
+};
+#else
+class VideoEncoder {
+public:
+    VideoEncoder(int width, int height, std::chrono::steady_clock::time_point start)
         : image_(vpx_img_alloc(nullptr, VPX_IMG_FMT_I420, width & ~1, height & ~1, 32), vpx_img_free),
           start_(start)
     {
@@ -59,7 +183,7 @@ public:
         vpx_codec_control(&codec_, VP8E_SET_CPUUSED, 8);
     }
 
-    ~Vp8Encoder()
+    ~VideoEncoder()
     {
         vpx_codec_destroy(&codec_);
     }
@@ -85,18 +209,9 @@ public:
 
         vpx_codec_iter_t iterator = nullptr;
         while (const auto* packet = vpx_codec_get_cx_data(&codec_, &iterator)) {
-            if (packet->kind != VPX_CODEC_CX_FRAME_PKT || !track->isOpen()) {
-                continue;
-            }
-            rtc::FrameInfo info{std::chrono::duration<double>(timestamp)};
-            info.isKeyFrame = (packet->data.frame.flags & VPX_FRAME_IS_KEY) != 0;
-            try {
-                track->sendFrame(static_cast<const std::byte*>(packet->data.frame.buf),
-                                 packet->data.frame.sz, info);
-            } catch (const std::exception&) {
-                if (track->isOpen()) {
-                    throw;
-                }
+            if (packet->kind == VPX_CODEC_CX_FRAME_PKT) {
+                sendEncodedFrame(track, packet->data.frame.buf, packet->data.frame.sz, timestamp,
+                                 (packet->data.frame.flags & VPX_FRAME_IS_KEY) != 0);
             }
         }
     }
@@ -117,6 +232,8 @@ private:
     std::weak_ptr<rtc::Track> lastTrack_;
 };
 
+#endif
+
 }  // namespace
 
 int streamVideo(AVFormatContext& capture, int streamIndex, AVCodecContext& decoder,
@@ -135,7 +252,7 @@ int streamVideo(AVFormatContext& capture, int streamIndex, AVCodecContext& decod
         }
 
         const auto start = std::chrono::steady_clock::now();
-        Vp8Encoder encoder(decoder.width, decoder.height, start);
+        VideoEncoder encoder(decoder.width, decoder.height, start);
         const std::string input = audioDevice ? audioDevice : findUsbCaptureAudio(videoDevice);
         std::unique_ptr<AudioCapture> audio;
         if (!input.empty()) {
@@ -152,7 +269,11 @@ int streamVideo(AVFormatContext& capture, int streamIndex, AVCodecContext& decod
             std::fputs("No matching USB audio input found. Use --audio ALSA_PCM to select one.\n",
                        stderr);
         }
+#ifdef ROVERVISION_ENABLE_H264
+        WebRtcServer server(static_cast<bool>(audio), encoder.profileLevelId());
+#else
         WebRtcServer server(static_cast<bool>(audio));
+#endif
         std::fprintf(stderr, "WebRTC signaling is on TCP port %hu. Connect using RoverClientApp. Ctrl+C to stop.\n",
                      WebRtcServer::httpPort);
         while (!stopping) {

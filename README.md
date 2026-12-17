@@ -55,7 +55,7 @@ On an arm64 Debian or Raspberry Pi OS Trixie machine, the script builds
 directly. Install these dependencies on that machine first.
 
 ```sh
-sudo apt install build-essential cmake ninja-build dpkg-dev file git libx11-dev libssl-dev libvpx-dev libmicrohttpd-dev libasound2-dev pkg-config libgpiod-dev
+sudo apt install build-essential cmake ninja-build dpkg-dev file git libx11-dev libssl-dev libvpx-dev libx264-dev libmicrohttpd-dev libasound2-dev pkg-config libgpiod-dev
 git submodule update --init --recursive third_party/ffmpeg third_party/libdatachannel third_party/opus
 ./scripts/build-pi-deb.sh trixie
 ```
@@ -93,6 +93,28 @@ If you need to specify a resolution or input format supported by the capture dev
 ```
 
 Press `q` or close the preview window to quit. RoverVision prints the negotiated resolution and any frame rate reported by the device. Actual motion cadence depends on both the HDMI output and the capture device.
+
+## Build with H.264 streaming
+
+The shared CMake presets use Ninja and require CMake 3.20 or later.
+Build the default VP8 sender with `cmake --preset vp8` and
+`cmake --build --preset vp8`. For H.264, install the x264 development package
+and use the `h264` preset:
+
+```sh
+sudo apt install libx264-dev
+cmake --preset h264
+cmake --build --preset h264
+```
+
+The arm64 Debian package script enables H.264 by default. To package the VP8
+build, run `ROVERVISION_ENABLE_H264=OFF ./scripts/build-pi-deb.sh trixie`.
+Builds for the same release and version use the same output package filename.
+
+Launch the sender with the usual streaming command. The viewer must offer
+H.264 constrained baseline with packetization mode 1 and a level high enough
+for the selected capture mode. The H.264 build links directly to GPL-licensed
+x264. Review the licensing requirements before distributing that build.
 
 ## Stream to another device on the LAN
 
@@ -144,9 +166,9 @@ LAN candidates. RoverClientApp demonstrates this exchange.
 
 ## Focus and record GPIO controls
 
-When streaming starts, RoverVision requests BCM GPIO 17 (physical header pin 11)
-for focus and BCM GPIO 27 (physical header pin 13) for record. Both outputs start
-low. Each focus command drives GPIO 17 high for one second. Each record command
+When streaming starts, RoverVision requests BCM GPIO 27 (physical header pin 13)
+for focus and BCM GPIO 17 (physical header pin 11) for shutter. Both outputs start
+low. Each focus command drives GPIO 27 high for 200 ms. Each record command
 drives GPIO 17 and GPIO 27 high together for 200 ms to simulate a full
 shutter press. Both outputs return low after each press.
 
