@@ -1,6 +1,7 @@
 #include "rovervision/stream.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -26,9 +27,10 @@ extern "C" {
 #include <rtc/track.hpp>
 #include <rtc/global.hpp>
 
-#include "audio_capture.hpp"
-#include "ffmpeg_error.hpp"
-#include "webrtc_server.hpp"
+#include "rovervision/audio_capture.hpp"
+#include "rovervision/remote_media.hpp"
+#include "rovervision/ffmpeg_error.hpp"
+#include "rovervision/webrtc_server.hpp"
 
 namespace rovervision {
 namespace {
@@ -234,7 +236,56 @@ private:
 
 #endif
 
+class AudioWorker {
+public:
+    AudioWorker(WebRtcServer& server, AudioCapture* capture, std::chrono::steady_clock::time_point start)
+        : worker_([this, &server, capture, start] {
+            try {
+                AudioPlayback playback;
+                while (!done_) {
+                    playback.poll(server.incoming(true));
+                    if (capture) {
+                        capture->sendAvailable(server.openAudioTrack(), start, playback);
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                }
+            } catch (const std::exception& error) {
+                std::fprintf(stderr, "Audio stopped: %s\n", error.what());
+            }
+        }) {}
+
+    ~AudioWorker()
+    {
+        done_ = true;
+        worker_.join();
+    }
+
+private:
+    std::atomic<bool> done_{false};
+    std::thread worker_;
+};
+
 }  // namespace
+
+int listenForClient()
+{
+    try {
+        rtc::InitLogger(rtc::LogLevel::Warning);
+        std::signal(SIGINT, stopStreaming);
+        std::signal(SIGTERM, stopStreaming);
+        WebRtcServer server(false, {}, true);
+        AudioWorker worker(server, nullptr, std::chrono::steady_clock::now());
+        RemoteVideo video;
+        std::fprintf(stderr, "Listening for H.264 WebRTC offers on TCP port %hu.\n", WebRtcServer::httpPort);
+        while (!stopping && video.poll(server.incoming(false))) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(3));
+        }
+        return 0;
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "Could not receive: %s\n", error.what());
+        return 1;
+    }
+}
 
 int streamVideo(AVFormatContext& capture, int streamIndex, AVCodecContext& decoder,
                 const char* videoDevice, const char* audioDevice)
@@ -276,10 +327,9 @@ int streamVideo(AVFormatContext& capture, int streamIndex, AVCodecContext& decod
 #endif
         std::fprintf(stderr, "WebRTC signaling is on TCP port %hu. Connect using RoverClientApp. Ctrl+C to stop.\n",
                      WebRtcServer::httpPort);
-        while (!stopping) {
-            if (audio) {
-                audio->sendAvailable(server.openAudioTrack(), start);
-            }
+        AudioWorker worker(server, audio.get(), start);
+        RemoteVideo video;
+        while (!stopping && video.poll(server.incoming(false))) {
             int result = av_read_frame(&capture, packet.get());
             if (result == AVERROR(EAGAIN)) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));

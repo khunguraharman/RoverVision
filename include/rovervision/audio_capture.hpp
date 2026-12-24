@@ -14,13 +14,15 @@ class Track;
 
 namespace rovervision {
 
+class AudioPlayback;
+
 std::string findUsbCaptureAudio(const char* videoDevice);
 
 class AudioCapture {
 public:
     explicit AudioCapture(const char* device);
     void sendAvailable(const std::shared_ptr<rtc::Track>& track,
-                       std::chrono::steady_clock::time_point start);
+                       std::chrono::steady_clock::time_point start, AudioPlayback& playback);
 
 private:
     static constexpr int sampleRate = 48000;

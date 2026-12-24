@@ -56,6 +56,38 @@ endfunction()
 add_vendored_opus()
 
 find_package(PkgConfig REQUIRED)
+find_package(SDL3 CONFIG REQUIRED)
+pkg_check_modules(ABSL REQUIRED IMPORTED_TARGET absl_base>=20240722 absl_flags
+    absl_strings absl_numeric absl_synchronization absl_bad_optional_access)
+find_program(MESON_EXECUTABLE meson)
+if(NOT MESON_EXECUTABLE OR NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/webrtc-audio-processing/meson.build")
+    message(FATAL_ERROR "Install Meson and initialize the third_party/webrtc-audio-processing submodule")
+endif()
+set(APM_PREFIX "${CMAKE_CURRENT_BINARY_DIR}/apm-install")
+set(APM_LIBRARY "${APM_PREFIX}/lib/libwebrtc-audio-processing-2.a")
+ExternalProject_Add(vendored_apm
+    SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/webrtc-audio-processing"
+    BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/apm"
+    INSTALL_DIR "${APM_PREFIX}"
+    # APM 2.1 assumes transitive inclusion of cstdint on newer compilers.
+    CONFIGURE_COMMAND "${CMAKE_COMMAND}" -E env "CC=${CMAKE_C_COMPILER}" "CXX=${CMAKE_CXX_COMPILER}"
+        "${MESON_EXECUTABLE}" setup <BINARY_DIR> <SOURCE_DIR> --prefix=<INSTALL_DIR>
+        --libdir=lib --buildtype=release --default-library=static --wrap-mode=nodownload
+        -Dcpp_args=-includecstdint
+    BUILD_COMMAND "${MESON_EXECUTABLE}" compile -C <BINARY_DIR> -j ${ROVERVISION_FFMPEG_JOBS}
+        COMMAND "${MESON_EXECUTABLE}" install -C <BINARY_DIR> --no-rebuild --only-changed --quiet
+    BUILD_ALWAYS TRUE
+    BUILD_BYPRODUCTS "${APM_LIBRARY}"
+    INSTALL_COMMAND ""
+)
+add_library(WebRTC::APM STATIC IMPORTED)
+file(MAKE_DIRECTORY "${APM_PREFIX}/include/webrtc-audio-processing-2")
+set_target_properties(WebRTC::APM PROPERTIES
+    IMPORTED_LOCATION "${APM_LIBRARY}"
+    INTERFACE_INCLUDE_DIRECTORIES "${APM_PREFIX}/include/webrtc-audio-processing-2"
+    INTERFACE_COMPILE_DEFINITIONS WEBRTC_POSIX
+    INTERFACE_LINK_LIBRARIES PkgConfig::ABSL)
+add_dependencies(WebRTC::APM vendored_apm)
 pkg_check_modules(GPIOD REQUIRED IMPORTED_TARGET libgpiodcxx>=2.0)
 
 if(ROVERVISION_ENABLE_H264)
@@ -82,6 +114,8 @@ set(NO_WEBSOCKET ON)
 add_subdirectory(third_party/libdatachannel EXCLUDE_FROM_ALL)
 
 add_executable(rovervision-preview
+    src/audio_playback.cpp
+    src/remote_video.cpp
     src/audio_capture.cpp
     src/live_preview.cpp
     src/capture.cpp
@@ -93,6 +127,7 @@ target_include_directories(rovervision-preview PRIVATE "${CMAKE_CURRENT_SOURCE_D
 add_dependencies(rovervision-preview vendored_ffmpeg)
 target_include_directories(rovervision-preview SYSTEM PRIVATE "${FFMPEG_BUILD}" "${FFMPEG_SOURCE}" "${MICROHTTPD_INCLUDE_DIR}")
 target_link_libraries(rovervision-preview PRIVATE
+    SDL3::SDL3 WebRTC::APM
     ${FFMPEG_LIBRARIES} LibDataChannel::LibDataChannelStatic
     ${MICROHTTPD_LIBRARY} PkgConfig::GPIOD
     Opus::opus ALSA::ALSA X11::X11 Threads::Threads ${CMAKE_DL_LIBS} m)
@@ -111,6 +146,8 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 install(TARGETS rovervision-preview RUNTIME DESTINATION bin COMPONENT preview)
+install(FILES third_party/webrtc-audio-processing/COPYING DESTINATION share/doc/rovervision-preview
+        RENAME webrtc-apm-copyright COMPONENT preview)
 install(FILES third_party/opus/COPYING DESTINATION share/doc/rovervision-preview
         RENAME opus-copyright COMPONENT preview)
 

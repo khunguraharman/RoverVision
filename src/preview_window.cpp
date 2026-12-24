@@ -19,7 +19,7 @@ extern "C" {
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
 
-#include "ffmpeg_error.hpp"
+#include "rovervision/ffmpeg_error.hpp"
 
 namespace rovervision {
 namespace {

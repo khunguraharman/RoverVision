@@ -17,7 +17,7 @@ extern "C" {
 #include <libavutil/dict.h>
 }
 
-#include "ffmpeg_error.hpp"
+#include "rovervision/ffmpeg_error.hpp"
 #include "rovervision/preview_window.hpp"
 #include "rovervision/stream.hpp"
 

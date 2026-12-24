@@ -1,4 +1,5 @@
 #include "rovervision/capture.hpp"
+#include "rovervision/stream.hpp"
 
 #include <cstdio>
 #include <string_view>
@@ -8,17 +9,21 @@ namespace {
 constexpr char usage[] =
     "Usage: rovervision-preview [--stream]\n"
     "       rovervision-preview --list\n"
+    "       rovervision-preview --listen\n"
     "       rovervision-preview --help\n"
     "       rovervision-preview /dev/videoN [WIDTHxHEIGHT [FORMAT]]\n"
     "       rovervision-preview --stream [/dev/videoN [WIDTHxHEIGHT [FORMAT]]] [--audio ALSA_PCM]\n"
     "       rovervision-preview --preview /dev/videoN [WIDTHxHEIGHT [FORMAT]]\n"
-    "Streams the first detected video input over WebRTC by default.\n";
+    "Default: rovervision-preview --stream /dev/video0 1920x1080 yuyv422\n";
 
 }  // namespace
 
 int main(int argc, char* argv[])
 {
     const std::string_view first = argc > 1 ? argv[1] : "";
+    if (argc == 2 && first == "--listen") {
+        return rovervision::listenForClient();
+    }
     if (argc == 2 && first == "--help") {
         std::fputs(usage, stdout);
         return 0;
@@ -42,7 +47,7 @@ int main(int argc, char* argv[])
         argc = index;
     }
     if (argc == 1 || (argc == 2 && first == "--stream")) {
-        return rovervision::broadcast(nullptr, nullptr, nullptr, audioDevice);
+        return rovervision::broadcast("/dev/video0", "1920x1080", "yuyv422", audioDevice);
     }
 
     const int deviceIndex = localPreview || first == "--stream" ? 2 : 1;

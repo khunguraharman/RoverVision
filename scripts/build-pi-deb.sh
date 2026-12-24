@@ -20,9 +20,10 @@ output="$repo/build-pi-packages"
 
 if [[ ! -f "$repo/third_party/ffmpeg/configure" ||
       ! -f "$repo/third_party/libdatachannel/deps/libjuice/CMakeLists.txt" ||
-      ! -f "$repo/third_party/opus/CMakeLists.txt" ]]; then
+      ! -f "$repo/third_party/opus/CMakeLists.txt" ||
+      ! -f "$repo/third_party/webrtc-audio-processing/meson.build" ]]; then
     printf 'Initialize the build dependencies from the repository root:\n' >&2
-    printf '  git submodule update --init --recursive third_party/ffmpeg third_party/libdatachannel third_party/opus\n' >&2
+    printf '  git submodule update --init --recursive\n' >&2
     exit 1
 fi
 
@@ -39,7 +40,7 @@ if [[ $architecture == amd64 ]]; then
         debian:trixie-slim bash -ec '
             apt-get update
             apt-get install -y --no-install-recommends \
-                build-essential cmake ninja-build dpkg-dev file git libx11-dev libssl-dev \
+                build-essential cmake meson ninja-build dpkg-dev file git libx11-dev libsdl3-dev libssl-dev libabsl-dev \
                 libvpx-dev libx264-dev libmicrohttpd-dev libasound2-dev pkg-config libgpiod-dev
             exec setpriv --reuid "$1" --regid "$2" --clear-groups \
                 env HOME=/tmp ./scripts/build-pi-deb.sh "$3"
@@ -59,7 +60,7 @@ if [[ ${VERSION_CODENAME:-} != "$release" ]]; then
     exit 1
 fi
 
-for tool in cmake cpack dpkg-shlibdeps file ninja; do
+for tool in cmake cpack dpkg-shlibdeps file meson ninja; do
     if ! command -v "$tool" >/dev/null; then
         printf 'Missing %s. Install the build dependencies listed in README.md.\n' "$tool" >&2
         exit 1

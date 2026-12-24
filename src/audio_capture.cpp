@@ -1,4 +1,5 @@
-#include "audio_capture.hpp"
+#include "rovervision/audio_capture.hpp"
+#include "rovervision/remote_media.hpp"
 
 #include <cerrno>
 #include <cstddef>
@@ -86,7 +87,7 @@ AudioCapture::AudioCapture(const char* device)
 }
 
 void AudioCapture::sendAvailable(const std::shared_ptr<rtc::Track>& track,
-                                 std::chrono::steady_clock::time_point start)
+                                 std::chrono::steady_clock::time_point start, AudioPlayback& playback)
 {
     constexpr std::chrono::milliseconds frameDuration{20};
     // Limit work per call so a backlog cannot starve video.
@@ -116,6 +117,13 @@ void AudioCapture::sendAvailable(const std::shared_ptr<rtc::Track>& track,
             haveTimestamp_ = true;
         }
         if (track && track->isOpen()) {
+            snd_pcm_sframes_t delay = 0;
+            if (snd_pcm_delay(capture_.get(), &delay) < 0) {
+                delay = 0;
+            }
+            // APM processes two 10 ms blocks per 20 ms Opus packet.
+            playback.cancelEcho(samples_.data(), delay / 48 + 10);
+            playback.cancelEcho(samples_.data() + frameSamples / 2 * channels, delay / 48);
             std::array<unsigned char, 1275> encoded;
             const int bytes = opus_encode(encoder_.get(), samples_.data(), frameSamples,
                                           encoded.data(), encoded.size());

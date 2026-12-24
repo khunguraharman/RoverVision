@@ -26,7 +26,7 @@ build machine.
 
 ```sh
 rovervision-preview --list
-rovervision-preview --stream /dev/video0
+rovervision-preview --stream /dev/video0 1920x1080 yuyv422
 ```
 
 Replace `/dev/video0` with the device path shown by `--list`. On Raspberry Pi
@@ -43,7 +43,7 @@ dependencies there.
 ```sh
 sudo apt update
 sudo apt install docker.io qemu-user-binfmt
-git submodule update --init --recursive third_party/ffmpeg third_party/libdatachannel third_party/opus
+git submodule update --init --recursive third_party/ffmpeg third_party/libdatachannel third_party/opus third_party/webrtc-audio-processing
 ./scripts/build-pi-deb.sh trixie
 ```
 
@@ -55,8 +55,8 @@ On an arm64 Debian or Raspberry Pi OS Trixie machine, the script builds
 directly. Install these dependencies on that machine first.
 
 ```sh
-sudo apt install build-essential cmake ninja-build dpkg-dev file git libx11-dev libssl-dev libvpx-dev libx264-dev libmicrohttpd-dev libasound2-dev pkg-config libgpiod-dev
-git submodule update --init --recursive third_party/ffmpeg third_party/libdatachannel third_party/opus
+sudo apt install build-essential cmake ninja-build meson libabsl-dev libsdl3-dev dpkg-dev file git libx11-dev libssl-dev libvpx-dev libx264-dev libmicrohttpd-dev libasound2-dev pkg-config libgpiod-dev
+git submodule update --init --recursive third_party/ffmpeg third_party/libdatachannel third_party/opus third_party/webrtc-audio-processing
 ./scripts/build-pi-deb.sh trixie
 ```
 
@@ -66,11 +66,11 @@ adjust the parallel job limit for Ninja and for FFmpeg’s Make build (each defa
 
 ## Run the preview from a source build
 
-On Ubuntu or Raspberry Pi OS, install the build dependencies and initialize the FFmpeg, libdatachannel, and Opus submodules. CMake builds these libraries from source.
+On Ubuntu or Raspberry Pi OS, install the build dependencies and initialize the FFmpeg, libdatachannel, Opus, and WebRTC Audio Processing submodules. CMake builds these libraries from source.
 
 ```sh
-sudo apt install build-essential cmake ninja-build libx11-dev libssl-dev libvpx-dev libmicrohttpd-dev libasound2-dev pkg-config libgpiod-dev
-git submodule update --init --recursive third_party/ffmpeg third_party/libdatachannel third_party/opus
+sudo apt install build-essential cmake ninja-build meson libabsl-dev libsdl3-dev libx11-dev libssl-dev libvpx-dev libmicrohttpd-dev libasound2-dev pkg-config libgpiod-dev
+git submodule update --init --recursive third_party/ffmpeg third_party/libdatachannel third_party/opus third_party/webrtc-audio-processing
 cmake -S . -B build-ninja -G Ninja
 cmake --build build-ninja
 ./build-ninja/rovervision-preview --list
@@ -120,9 +120,8 @@ x264. Review the licensing requirements before distributing that build.
 
 Start the sender on the computer or Pi connected to the camera. Use
 `rovervision-preview` for the installed package, or
-`./build-ninja/rovervision-preview` from a source build. With no arguments,
-RoverVision selects the first accessible video capture input detected by FFmpeg
-and starts the WebRTC sender.
+`./build-ninja/rovervision-preview` from a source build. With no arguments or just `--stream`,
+RoverVision runs the equivalent of `rovervision-preview --stream /dev/video0 1920x1080 yuyv422`.
 
 ```sh
 rovervision-preview
@@ -132,7 +131,7 @@ Run `hostname -I` in another terminal to find the sender's LAN IP.
 On the receiving computer, start RoverClientApp from its separate repository
 with `python3 client.py <sender-ip>`, then open `http://127.0.0.1:8090` on that
 computer and select **Connect**.
-The sender requests 640×480 at 30 fps by default. For a different camera mode,
+The sender requests 30 fps. If you specify a device without a resolution, it requests 640×480. For a different camera mode,
 specify a device, resolution, and optional input format. Use `--list` to see device paths.
 
 ```sh
@@ -154,15 +153,56 @@ RoverVision logs the ALSA input it opens. Use the player controls in
 RoverClientApp to start playback or adjust the volume if needed.
 
 The sender can run headless. It accepts unauthenticated signaling on TCP 8080 and
-sends VP8 video and, when available, Opus audio over WebRTC on UDP ports 50000–50100. Use a trusted LAN and, if a
+sends VP8 or H.264 video and, when available, Opus audio over WebRTC on UDP ports 50000–50100. Use a trusted LAN and, if a
 host firewall is active, allow these ports from the LAN. A new connection
 replaces the previous viewer. Press Ctrl+C to stop broadcasting.
 
-A custom receiver can send a complete SDP offer with one receive-only VP8 video
+A custom receiver can send a complete SDP offer with one receive-only video
 track and an optional receive-only Opus audio track to `POST /offer` using
 `Content-Type: application/sdp`. Gather ICE candidates
 before submitting the offer. The response is the SDP answer with the sender's
 LAN candidates. RoverClientApp demonstrates this exchange.
+
+## Receive RoverClientApp video and audio
+
+Both builds decode incoming H.264. CMake drives the pinned APM 2.1 Meson build
+via ExternalProject and links its static archive. Install SDL3 and Abseil
+20240722 or newer before configuring. Meson dependency downloads are disabled.
+
+Run this from the Pi's graphical session to listen without a camera or mic:
+
+```sh
+rovervision-preview --listen
+```
+
+RoverClientApp initiates the connection. POST the complete SDP offer, including
+ICE candidates, to `http://<pi-ip>:8080/offer` as `application/sdp`. Apply the
+response as the remote answer. Offer a send-only H.264 track (90 kHz, RTP
+packetization mode 1, in-band SPS/PPS and periodic keyframes) and optionally
+send-only Opus (48 kHz). SDL3 opens a resizable window on the first decoded
+frame. Closing it or pressing Ctrl+C stops the program. Use a trusted LAN.
+
+For two-way calls run the normal `--stream` mode with the H.264 build and
+offer compatible sendrecv H.264 and Opus tracks. If sending VP8 from the Pi,
+use separate recvonly VP8 and sendonly H.264 video sections. A single
+sendrecv video section with incompatible outbound codec or profile will
+receive H.264 on the Pi only. Existing recvonly clients need no display.
+
+Audio uses the default ALSA output. To route to HDMI, choose an output from
+`aplay -L` and set `ROVERVISION_AUDIO_OUTPUT` before launch, for example:
+
+```sh
+ROVERVISION_AUDIO_OUTPUT=plughw:1,0 rovervision-preview --stream
+```
+
+During duplex playback, the Pi feeds the speaker PCM to WebRTC AEC3 and
+processes the microphone in 10 ms blocks before Opus encoding. Audio from
+other applications is outside this reference. Test simultaneous speech on
+the actual display and microphone to check for residual echo.
+
+With Python `aiortc` installed and port 8080 free, run
+`python3 tests/webrtc_listen.py build-h264/rovervision-preview` for a
+headless two-connection smoke test with dummy video and null audio.
 
 ## Focus and record GPIO controls
 
